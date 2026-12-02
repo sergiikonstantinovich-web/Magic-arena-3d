@@ -6,13 +6,87 @@
   <title>3D Arena Prototype</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
-    html, body { width: 100%; height: 100%; overflow: hidden; background: #141824; touch-action: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0f172a; touch-action: none; font-family: system-ui, -apple-system, sans-serif; }
     canvas { display: block; width: 100%; height: 100%; }
+
     #debug {
       position: fixed; top: 12px; left: 12px;
       color: #a8b5d1; font-family: monospace; font-size: 12px;
       background: rgba(15, 20, 32, 0.7); padding: 6px 10px; border-radius: 6px;
+      pointer-events: none; z-index: 500;
+    }
+
+    #loading-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: radial-gradient(circle at top, #1e293b 0%, #090d16 70%, #020617 100%);
+      color: #f8fafc;
+      transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+
+    #loading-screen.is-hidden {
+      opacity: 0;
+      visibility: hidden;
       pointer-events: none;
+    }
+
+    .loader-ring {
+      position: relative;
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      background: conic-gradient(from 0deg, #facc15, #38bdf8, #c084fc, #facc15);
+      -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
+      mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
+      animation: loader-spin 1.1s linear infinite;
+      box-shadow: 0 0 24px rgba(56, 189, 248, 0.25);
+    }
+
+    .loader-title {
+      font-size: 19px;
+      font-weight: 800;
+      letter-spacing: 2px;
+      color: #facc15;
+      text-shadow: 0 2px 14px rgba(250, 204, 21, 0.28);
+    }
+
+    .loader-status {
+      font-size: 12px;
+      color: #94a3b8;
+      letter-spacing: 0.4px;
+      min-height: 16px;
+    }
+
+    .loader-track {
+      width: 210px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+    }
+
+    .loader-bar {
+      width: 35%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #facc15, #38bdf8, #c084fc);
+      transition: width 0.25s ease;
+      animation: loader-pulse 1.4s ease-in-out infinite;
+    }
+
+    @keyframes loader-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes loader-pulse {
+      0%, 100% { filter: brightness(1); }
+      50% { filter: brightness(1.3); }
     }
   </style>
   <script type="importmap">
@@ -24,7 +98,43 @@
   </script>
 </head>
 <body>
+  <div id="loading-screen">
+    <div class="loader-ring"></div>
+    <div class="loader-title">MAGIC ARENA 3D</div>
+    <div id="loading-status" class="loader-status">Загрузка модулей...</div>
+    <div class="loader-track">
+      <div id="loading-bar" class="loader-bar"></div>
+    </div>
+  </div>
+
   <div id="debug">Загрузка...</div>
+
+  <script>
+    window.__setLoaderProgress = function (percent, text) {
+      const bar = document.getElementById('loading-bar');
+      const status = document.getElementById('loading-status');
+      if (bar && typeof percent === 'number') {
+        bar.style.animation = 'none';
+        bar.style.width = Math.max(0, Math.min(100, percent)) + '%';
+      }
+      if (status && text) {
+        status.textContent = text;
+      }
+    };
+
+    window.__hideLoader = function () {
+      const el = document.getElementById('loading-screen');
+      if (!el) return;
+      window.__setLoaderProgress(100, 'Готово');
+      setTimeout(() => {
+        el.classList.add('is-hidden');
+        setTimeout(() => {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }, 400);
+      }, 140);
+    };
+  </script>
+
   <script type="module" src="./main.js"></script>
 </body>
 </html>

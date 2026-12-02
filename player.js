@@ -19,8 +19,10 @@ export class Player {
     this.moveInput = { x: 0, z: 0 };
     this.joystickInput = { x: 0, z: 0, active: false };
     this.keyInput = { x: 0, z: 0 };
+
     this.slashEffect = null;
     this.slashTimer = 0;
+    this.projectiles = [];
 
     this.mesh = new THREE.Group();
 
@@ -64,18 +66,27 @@ export class Player {
   takeDamage(amount) {
     this.hp = Math.max(0, this.hp - amount);
     if (this.hp <= 0) {
-      // Простой респавн на тест, пока нет экрана поражения
       this.hp = this.maxHp;
       this.mesh.position.set(0, 0, 5);
     }
   }
 
-  performAttack(scene, onHit) {
-    // Создаём визуальное кольцо удара вокруг героя
-    if (this.slashEffect) {
+  _getForwardVector() {
+    const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(this.mesh.quaternion);
+    dir.y = 0;
+    if (dir.lengthSq() < 0.0001) {
+      dir.set(0, 0, -1);
+    } else {
+      dir.normalize();
+    }
+    return dir;
+  }
+
+  _spawnSlashRing(scene, pos, radius, duration = 0.18) {
+    if (this.slashEffect && scene) {
       scene.remove(this.slashEffect);
     }
-    const geo = new THREE.RingGeometry(0.5, this.attackRadius, 28);
+    const geo = new THREE.RingGeometry(0.4, radius, 28);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
       color: this.attackColor,
@@ -84,14 +95,73 @@ export class Player {
       side: THREE.DoubleSide
     });
     this.slashEffect = new THREE.Mesh(geo, mat);
-    this.slashEffect.position.set(this.mesh.position.x, 0.08, this.mesh.position.z);
+    this.slashEffect.position.set(pos.x, 0.08, pos.z);
     scene.add(this.slashEffect);
-    this.slashTimer = 0.18;
-
-    if (onHit) {
-      onHit(this.mesh.position, this.attackRadius, this.attackDamage);
-    }
+    this.slashTimer = duration;
   }
+
+  _spawnProjectile(scene, type, dir, onHit) {
+    const isArrow = type === 'arrow';
+    const geo = isArrow
+      ? new THREE.ConeGeometry(0.16, 0.85, 8)
+      : new THREE.SphereGeometry(0.32, 12, 12);
+
+    if (isArrow) {
+      geo.rotateX(Math.PI / 2);
+    }
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: isArrow ? '#fde047' : '#c084fc',
+      emissive: isArrow ? '#4ade80' : '#a855f7',
+      emissiveIntensity: 0.45
+    });
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(
+      this.mesh.position.x + dir.x * 0.8,
+      0.95,
+      this.mesh.position.z + dir.z * 0.8
+    );
+
+    const yaw = Math.atan2(dir.x, dir.z);
+    mesh.rotation.y = yaw;
+    scene.add(mesh);
+
+    this.projectiles.push({
+      type,
+      mesh,
+      dirX: dir.x,
+      dirZ: dir.z,
+      speed: isArrow ? 20 : 13.5,
+      maxRange: Math.max(5.5, this.attackRadius * 2.1),
+      traveled: 0,
+      splashRadius: isArrow ? 0.65 : 1.85,
+      damage: this.attackDamage,
+      onHit
+    });
+  }
+
+  performAttack(scene, onHit, mobs = []) {
+      const aimRange = Math.max(7.5, this.attackRadius * 2.4);
+      const nearestMob = this._findNearestMob(mobs, aimRange);
+      const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
+      
+      if (this.heroId === 'archer') {
+        this._spawnProjectile(scene, 'arrow', dir, onHit);
+        return;
+      }
+      
+      if (this.heroId === 'mage') {
+        this._spawnProjectile(scene, 'orb', dir, onHit);
+        return;
+      }
+      
+      // Воин: ближний удар по кругу вокруг героя
+      this._spawnSlashRing(scene, this.mesh.position, this.attackRadius, 0.18);
+      if (onHit) {
+        onHit(this.mesh.position, this.attackRadius, this.attackDamage);
+      }
+    }
 
   initControls() {
     const keys = {};
@@ -124,7 +194,63 @@ export class Player {
     this.keyInput.z = len > 0 ? z / len : 0;
   }
 
-  update(dt, scene) {
+  updateProjectiles(dt, scene, mobs) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      const step = p.speed * dt;
+      p.mesh.position.x += p.dirX * step;
+      p.mesh.position.z += p.dirZ * step;
+      p.traveled += step;
+
+      let hitMob = false;
+      if (Array.isArray(mobs)) {
+        for (let m = 0; m < mobs.length; m++) {
+          const mob = mobs[m];
+          const dist = Math.hypot(
+            mob.mesh.position.x - p.mesh.position.x,
+            mob.mesh.position.z - p.mesh.position.z
+          );
+          if (dist <= p.splashRadius + 0.55) {
+            hitMob = true;
+            break;
+          }
+        }
+      }
+
+      const outOfBounds =
+        Math.abs(p.mesh.position.x) > ARENA_SIZE.width / 2 ||
+        Math.abs(p.mesh.position.z) > ARENA_SIZE.depth / 2;
+
+      if (hitMob || p.traveled >= p.maxRange || outOfBounds) {
+        if (hitMob && p.onHit) {
+          p.onHit(p.mesh.position, p.splashRadius, p.damage);
+        }
+        if (p.type === 'orb' && hitMob && scene) {
+          this._spawnSlashRing(scene, p.mesh.position, p.splashRadius, 0.22);
+        }
+        if (scene) {
+          scene.remove(p.mesh);
+        }
+        p.mesh.geometry.dispose();
+        p.mesh.material.dispose();
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  clearProjectiles(scene) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      if (scene) scene.remove(p.mesh);
+      p.mesh.geometry.dispose();
+      p.mesh.material.dispose();
+    }
+    this.projectiles.length = 0;
+  }
+
+  update(dt, scene, mobs = []) {
+    this.updateProjectiles(dt, scene, mobs);
+
     if (this.slashEffect && this.slashTimer > 0) {
       this.slashTimer -= dt;
       const t = Math.max(0, this.slashTimer / 0.18);
@@ -132,6 +258,8 @@ export class Player {
       this.slashEffect.scale.setScalar(1 + (1 - t) * 0.2);
       if (this.slashTimer <= 0 && scene) {
         scene.remove(this.slashEffect);
+        this.slashEffect.geometry.dispose();
+        this.slashEffect.material.dispose();
         this.slashEffect = null;
       }
     }
@@ -159,5 +287,38 @@ export class Player {
     const currentQuat = this.mesh.quaternion;
     const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), targetAngle);
     currentQuat.slerp(targetQuat, Math.min(1, dt * 14));
+  }
+    _findNearestMob(mobs, maxDist = 14) {
+    if (!Array.isArray(mobs) || mobs.length === 0) return null;
+
+    let nearest = null;
+    let bestDist = maxDist;
+
+    for (let i = 0; i < mobs.length; i++) {
+      const mob = mobs[i];
+      if (!mob || !mob.mesh) continue;
+
+      const dx = mob.mesh.position.x - this.mesh.position.x;
+      const dz = mob.mesh.position.z - this.mesh.position.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist <= bestDist) {
+        bestDist = dist;
+        nearest = mob;
+      }
+    }
+
+    return nearest;
+  }
+
+  _aimAtTarget(targetPos) {
+    const dx = targetPos.x - this.mesh.position.x;
+    const dz = targetPos.z - this.mesh.position.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.001) return this._getForwardVector();
+
+    const yaw = Math.atan2(dx, dz);
+    this.mesh.rotation.y = yaw;
+    return { x: dx / len, z: dz / len };
   }
 }
