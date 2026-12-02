@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Arena Prototype</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #141824; touch-action: none; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #debug {
+      position: fixed; top: 12px; left: 12px;
+      color: #a8b5d1; font-family: monospace; font-size: 12px;
+      background: rgba(15, 20, 32, 0.7); padding: 6px 10px; border-radius: 6px;
+      pointer-events: none;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="debug">Загрузка...</div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
