@@ -5,9 +5,18 @@ export class Player {
   constructor(scene) {
     this.speed = 7.5;
     this.radius = 0.6;
-    this.moveInput = { x: 0, z: 0 };
+    this.maxHp = 100;
+    this.hp = this.maxHp;
 
-    // Группа героя (потом легко заменить на .glb модель)
+    this.attackRadius = 2.8;
+    this.attackDamage = 35;
+
+    this.moveInput = { x: 0, z: 0 };
+    this.joystickInput = { x: 0, z: 0, active: false };
+    this.keyInput = { x: 0, z: 0 };
+    this.slashEffect = null;
+    this.slashTimer = 0;
+
     this.mesh = new THREE.Group();
 
     const body = new THREE.Mesh(
@@ -18,7 +27,6 @@ export class Player {
     body.castShadow = true;
     this.mesh.add(body);
 
-    // «Нос» / индикатор направления взгляда
     const visor = new THREE.Mesh(
       new THREE.BoxGeometry(0.45, 0.22, 0.35),
       new THREE.MeshStandardMaterial({ color: '#facc15', emissive: '#ca8a04', emissiveIntensity: 0.4 })
@@ -32,82 +40,112 @@ export class Player {
     this.initControls();
   }
 
+  setJoystickInput(x, z, force = 0) {
+    if (force > 0) {
+      this.joystickInput.x = x;
+      this.joystickInput.z = z;
+      this.joystickInput.active = true;
+    } else {
+      this.joystickInput.x = 0;
+      this.joystickInput.z = 0;
+      this.joystickInput.active = false;
+    }
+  }
+
+  takeDamage(amount) {
+    this.hp = Math.max(0, this.hp - amount);
+    if (this.hp <= 0) {
+      // Простой респавн на тест, пока нет экрана поражения
+      this.hp = this.maxHp;
+      this.mesh.position.set(0, 0, 5);
+    }
+  }
+
+  performAttack(scene, onHit) {
+    // Создаём визуальное кольцо удара вокруг героя
+    if (this.slashEffect) {
+      scene.remove(this.slashEffect);
+    }
+    const geo = new THREE.RingGeometry(0.5, this.attackRadius, 28);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: '#facc15',
+      transparent: true,
+      opacity: 0.75,
+      side: THREE.DoubleSide
+    });
+    this.slashEffect = new THREE.Mesh(geo, mat);
+    this.slashEffect.position.set(this.mesh.position.x, 0.08, this.mesh.position.z);
+    scene.add(this.slashEffect);
+    this.slashTimer = 0.18;
+
+    if (onHit) {
+      onHit(this.mesh.position, this.attackRadius, this.attackDamage);
+    }
+  }
+
   initControls() {
-    let startX = 0;
-    let startY = 0;
-    let activeTouchId = null;
-    const maxDist = 55;
-
-    window.addEventListener('touchstart', (e) => {
-      if (activeTouchId !== null) return;
-      const touch = e.changedTouches[0];
-      activeTouchId = touch.identifier;
-      startX = touch.clientX;
-      startY = touch.clientY;
-    }, { passive: true });
-
-    window.addEventListener('touchmove', (e) => {
-      for (const touch of e.changedTouches) {
-        if (touch.identifier !== activeTouchId) continue;
-        const dx = touch.clientX - startX;
-        const dy = touch.clientY - startY;
-        const dist = Math.hypot(dx, dy);
-
-        if (dist > 4) {
-          const clamped = Math.min(dist, maxDist) / maxDist;
-          this.moveInput.x = (dx / dist) * clamped;
-          this.moveInput.z = (dy / dist) * clamped;
-        } else {
-          this.moveInput.x = 0;
-          this.moveInput.z = 0;
-        }
-      }
-    }, { passive: true });
-
-    const resetTouch = (e) => {
-      for (const touch of e.changedTouches) {
-        if (touch.identifier === activeTouchId) {
-          activeTouchId = null;
-          this.moveInput.x = 0;
-          this.moveInput.z = 0;
-        }
-      }
-    };
-
-    window.addEventListener('touchend', resetTouch);
-    window.addEventListener('touchcancel', resetTouch);
-
-    // Поддержка клавиатуры (WASD / стрелки), если тестируешь с клавой
     const keys = {};
-    window.addEventListener('keydown', (e) => { keys[e.code] = true; this.updateKeys(keys); });
-    window.addEventListener('keyup', (e) => { keys[e.code] = false; this.updateKeys(keys); });
+    window.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      this.updateKeys(keys);
+      if (e.code === 'Space' && this._onKeyboardAttack) {
+        this._onKeyboardAttack();
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      keys[e.code] = false;
+      this.updateKeys(keys);
+    });
+  }
+
+  onKeyboardAttack(cb) {
+    this._onKeyboardAttack = cb;
   }
 
   updateKeys(keys) {
-    let x = 0, z = 0;
+    let x = 0;
+    let z = 0;
     if (keys['KeyA'] || keys['ArrowLeft']) x -= 1;
     if (keys['KeyD'] || keys['ArrowRight']) x += 1;
     if (keys['KeyW'] || keys['ArrowUp']) z -= 1;
     if (keys['KeyS'] || keys['ArrowDown']) z += 1;
     const len = Math.hypot(x, z);
-    this.moveInput.x = len > 0 ? x / len : 0;
-    this.moveInput.z = len > 0 ? z / len : 0;
+    this.keyInput.x = len > 0 ? x / len : 0;
+    this.keyInput.z = len > 0 ? z / len : 0;
   }
 
-  update(dt) {
+  update(dt, scene) {
+    if (this.slashEffect && this.slashTimer > 0) {
+      this.slashTimer -= dt;
+      const t = Math.max(0, this.slashTimer / 0.18);
+      this.slashEffect.material.opacity = t * 0.75;
+      this.slashEffect.scale.setScalar(1 + (1 - t) * 0.2);
+      if (this.slashTimer <= 0 && scene) {
+        scene.remove(this.slashEffect);
+        this.slashEffect = null;
+      }
+    }
+
+    if (this.joystickInput.active) {
+      this.moveInput.x = this.joystickInput.x;
+      this.moveInput.z = this.joystickInput.z;
+    } else {
+      this.moveInput.x = this.keyInput.x;
+      this.moveInput.z = this.keyInput.z;
+    }
+
     const { x, z } = this.moveInput;
     if (x === 0 && z === 0) return;
 
     this.mesh.position.x += x * this.speed * dt;
     this.mesh.position.z += z * this.speed * dt;
 
-    // Ограничиваем движение границами арены
     const limitX = ARENA_SIZE.width / 2 - this.radius - 0.3;
     const limitZ = ARENA_SIZE.depth / 2 - this.radius - 0.3;
     this.mesh.position.x = THREE.MathUtils.clamp(this.mesh.position.x, -limitX, limitX);
     this.mesh.position.z = THREE.MathUtils.clamp(this.mesh.position.z, -limitZ, limitZ);
 
-    // Плавный поворот героя в сторону движения
     const targetAngle = Math.atan2(x, z);
     const currentQuat = this.mesh.quaternion;
     const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), targetAngle);

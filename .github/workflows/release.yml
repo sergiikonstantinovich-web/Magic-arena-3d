@@ -53,6 +53,10 @@ jobs:
           [ -f main.js ] && cp main.js www/
           [ -f scene.js ] && cp scene.js www/
           [ -f player.js ] && cp player.js www/
+          [ -f joystick.js ] && cp joystick.js www/
+          [ -f attackButton.js ] && cp attackButton.js www/
+          [ -f healthBar.js ] && cp healthBar.js www/
+
           [ -d assets ] && cp -r assets www/
           [ -d audio ] && cp -r audio www/
           [ -d src ] && cp -r src www/
@@ -65,9 +69,9 @@ jobs:
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if grep -q "android:screenOrientation=" "$MANIFEST"; then
-            sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="sensorLandscape"/g' "$MANIFEST"
+            sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="landscape"/g' "$MANIFEST"
           else
-            sed -i 's/<activity /<activity android:screenOrientation="sensorLandscape" /' "$MANIFEST"
+            sed -i 's/<activity /<activity android:screenOrientation="landscape" /' "$MANIFEST"
           fi
           grep -n "screenOrientation" "$MANIFEST" || true
 
