@@ -1,1 +1,1 @@
-# magic-arena-3d
+# Magic-arena-3d
