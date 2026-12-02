@@ -56,6 +56,9 @@ jobs:
           [ -f joystick.js ] && cp joystick.js www/
           [ -f attackButton.js ] && cp attackButton.js www/
           [ -f healthBar.js ] && cp healthBar.js www/
+          [ -f heroes.js ] && cp heroes.js www/
+          [ -f menu.js ] && cp menu.js www/
+          [ -f pauseManager.js ] && cp pauseManager.js www/
 
           [ -d assets ] && cp -r assets www/
           [ -d audio ] && cp -r audio www/

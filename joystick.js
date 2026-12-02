@@ -5,6 +5,7 @@ export class DynamicJoystick {
     this.leftZoneRatio = options.leftZoneRatio ?? 0.5; // Левые 50% ширины экрана
     this.edgePadding = options.edgePadding ?? 16;      // Отступ от края экрана сверх радиуса
     this.onMove = options.onMove ?? null;
+    this.enabled = true;
 
     this.activeTouchId = null;
     this.originX = 0;
@@ -22,6 +23,13 @@ export class DynamicJoystick {
 
     this._createDom();
     this._bindEvents();
+  }
+
+  setEnabled(value) {
+    this.enabled = Boolean(value);
+    if (!this.enabled) {
+      this._reset();
+    }
   }
 
   _createDom() {
@@ -104,7 +112,7 @@ export class DynamicJoystick {
   }
 
   _handleTouchStart = (e) => {
-    if (this.activeTouchId !== null) return;
+    if (!this.enabled || this.activeTouchId !== null) return;
 
     for (let i = 0; i < e.changedTouches.length; i++) {
       const touch = e.changedTouches[i];
@@ -112,7 +120,6 @@ export class DynamicJoystick {
         e.preventDefault();
         this.activeTouchId = touch.identifier;
 
-        // Ограничиваем центр джойстика так, чтобы весь круг оставался внутри экрана
         const clamped = this._clampOrigin(touch.clientX, touch.clientY);
         this.originX = clamped.x;
         this.originY = clamped.y;

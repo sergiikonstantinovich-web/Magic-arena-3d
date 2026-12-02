@@ -1,15 +1,20 @@
 import * as THREE from 'three';
 import { ARENA_SIZE } from './scene.js';
+import { HERO_CLASSES } from './heroes.js';
 
 export class Player {
-  constructor(scene) {
-    this.speed = 7.5;
+  constructor(scene, config = HERO_CLASSES.warrior) {
+    this.heroId = config.id;
+    this.heroName = config.name;
+
+    this.speed = config.speed;
     this.radius = 0.6;
-    this.maxHp = 100;
+    this.maxHp = config.maxHp;
     this.hp = this.maxHp;
 
-    this.attackRadius = 2.8;
-    this.attackDamage = 35;
+    this.attackRadius = config.attackRadius;
+    this.attackDamage = config.attackDamage;
+    this.attackColor = config.color;
 
     this.moveInput = { x: 0, z: 0 };
     this.joystickInput = { x: 0, z: 0, active: false };
@@ -21,7 +26,7 @@ export class Player {
 
     const body = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.45, 0.9, 6, 12),
-      new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.4 })
+      new THREE.MeshStandardMaterial({ color: config.color, roughness: 0.4 })
     );
     body.position.y = 0.9;
     body.castShadow = true;
@@ -29,7 +34,11 @@ export class Player {
 
     const visor = new THREE.Mesh(
       new THREE.BoxGeometry(0.45, 0.22, 0.35),
-      new THREE.MeshStandardMaterial({ color: '#facc15', emissive: '#ca8a04', emissiveIntensity: 0.4 })
+      new THREE.MeshStandardMaterial({
+        color: config.visorColor,
+        emissive: config.visorColor,
+        emissiveIntensity: 0.35
+      })
     );
     visor.position.set(0, 1.25, 0.42);
     this.mesh.add(visor);
@@ -69,7 +78,7 @@ export class Player {
     const geo = new THREE.RingGeometry(0.5, this.attackRadius, 28);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
-      color: '#facc15',
+      color: this.attackColor,
       transparent: true,
       opacity: 0.75,
       side: THREE.DoubleSide
