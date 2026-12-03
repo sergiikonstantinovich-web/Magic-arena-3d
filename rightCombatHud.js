@@ -59,6 +59,7 @@ export class RightCombatHUD {
       const rad = (cfg.angleDeg * Math.PI) / 180;
       const x = centerX + Math.cos(rad) * cfg.radius - cfg.size / 2;
       const y = centerY - Math.sin(rad) * cfg.radius - cfg.size / 2;
+      const slotName = idx === 3 ? 'ULT' : `S${idx + 1}`;
 
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -83,13 +84,33 @@ export class RightCombatHUD {
         boxShadow: '0 4px 12px rgba(0, 0, 0, 0.4)'
       });
 
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (this.skillCooldowns[idx] > 0) return;
-        this.skillCooldowns[idx] = this.skillMaxCooldowns[idx];
-        if (this.onSkill) this.onSkill(idx);
-      });
+      const handleSkillPress = (e) => {
+        if (e.type === 'pointerdown' || e.type === 'touchstart') {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+
+        // Визуальный отклик нажатия, чтобы сразу видеть, что клик дошёл до кнопки
+        btn.style.transform = 'scale(0.88)';
+        setTimeout(() => {
+          if (btn) btn.style.transform = 'scale(1)';
+        }, 90);
+
+        if (this.skillCooldowns[idx] > 0) {
+          return;
+        }
+
+        if (this.onSkill) {
+          const usedCd = this.onSkill(idx, slotName);
+          if (typeof usedCd === 'number' && usedCd > 0) {
+            this.skillCooldowns[idx] = usedCd;
+            this.skillMaxCooldowns[idx] = usedCd;
+          }
+        }
+      };
+
+      btn.addEventListener('pointerdown', handleSkillPress);
+
 
       this.skillButtons.push(btn);
       this.container.appendChild(btn);
@@ -145,6 +166,8 @@ export class RightCombatHUD {
     document.body.appendChild(this.container);
     document.body.appendChild(this.squadRow);
   }
+
+
 
   update(dt, squad, activeHeroId) {
     for (let i = 0; i < this.skillCooldowns.length; i++) {

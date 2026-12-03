@@ -23,6 +23,18 @@ export class Player {
     this.slashEffect = null;
     this.slashTimer = 0;
     this.projectiles = [];
+    this.waveEffects = [];
+
+    this.dashTimer = 0;
+    this.dashDir = { x: 0, z: 0 };
+    this.dashSpeed = 24;
+
+    this.skillCooldowns = {
+      S1: 0,
+      S2: 0,
+      S3: 0,
+      ULT: 0
+    };
 
     this.mesh = new THREE.Group();
 
@@ -82,22 +94,155 @@ export class Player {
     return dir;
   }
 
-  _spawnSlashRing(scene, pos, radius, duration = 0.18) {
-    if (this.slashEffect && scene) {
+  _clampToArena(x, z) {
+    const limitX = ARENA_SIZE.width / 2 - this.radius - 0.3;
+    const limitZ = ARENA_SIZE.depth / 2 - this.radius - 0.3;
+    return {
+      x: THREE.MathUtils.clamp(x, -limitX, limitX),
+      z: THREE.MathUtils.clamp(z, -limitZ, limitZ)
+    };
+  }
+
+  _spawnSlashRing(scene, pos, radius, duration = 0.18, color = this.attackColor) {
+    if (!scene) return;
+    if (this.slashEffect) {
       scene.remove(this.slashEffect);
+      this.slashEffect.geometry.dispose();
+      this.slashEffect.material.dispose();
     }
-    const geo = new THREE.RingGeometry(0.4, radius, 28);
+    const geo = new THREE.RingGeometry(0.45, radius, 28);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
-      color: this.attackColor,
+      color,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.78,
       side: THREE.DoubleSide
     });
     this.slashEffect = new THREE.Mesh(geo, mat);
     this.slashEffect.position.set(pos.x, 0.08, pos.z);
     scene.add(this.slashEffect);
     this.slashTimer = duration;
+  }
+
+  _spawnForwardWave(scene, dir, onHit, mobs) {
+    if (!scene) return;
+    const geo = new THREE.BoxGeometry(2.6, 0.45, 0.75);
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#38bdf8',
+      emissive: '#0284c7',
+      emissiveIntensity: 0.65,
+      transparent: true,
+      opacity: 0.85
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(
+      this.mesh.position.x + dir.x * 1.1,
+      0.45,
+      this.mesh.position.z + dir.z * 1.1
+    );
+    mesh.rotation.y = Math.atan2(dir.x, dir.z);
+    scene.add(mesh);
+
+    this.waveEffects.push({
+      mesh,
+      dirX: dir.x,
+      dirZ: dir.z,
+      speed: 16,
+      maxDist: 7.5,
+      traveled: 0,
+      hitIds: new Set(),
+      damage: Math.round(this.attackDamage * 1.35),
+      onHit,
+      mobs
+    });
+  }
+
+  _applyStunToMobsInRadius(mobs, center, radius, duration = 2.0) {
+    if (!Array.isArray(mobs)) return;
+    for (let i = 0; i < mobs.length; i++) {
+      const mob = mobs[i];
+      if (!mob || !mob.mesh) continue;
+      const dist = Math.hypot(mob.mesh.position.x - center.x, mob.mesh.position.z - center.z);
+      if (dist <= radius) {
+        mob.stunTimer = Math.max(mob.stunTimer || 0, duration);
+      }
+    }
+  }
+
+  // Возвращает { used: boolean, cooldown: number }
+  useSkill(slot, scene, mobs = [], onHit = null, squad = null) {
+    if (this.heroId !== 'warrior') return { used: false, cooldown: 0 };
+    if ((this.skillCooldowns[slot] || 0) > 0) {
+      return { used: false, cooldown: this.skillCooldowns[slot] };
+    }
+
+    if (slot === 'S1') {
+      // S1: Рывок отряда в любую сторону
+      const hasMove = Math.hypot(this.moveInput.x, this.moveInput.z) > 0.1;
+      const fwd = this._getForwardVector();
+      const dirX = hasMove ? this.moveInput.x : fwd.x;
+      const dirZ = hasMove ? this.moveInput.z : fwd.z;
+      const len = Math.hypot(dirX, dirZ) || 1;
+
+      this.dashDir = { x: dirX / len, z: dirZ / len };
+      this.dashTimer = 0.22;
+      this.mesh.rotation.y = Math.atan2(this.dashDir.x, this.dashDir.z);
+      this._spawnSlashRing(scene, this.mesh.position, 1.35, 0.2, '#38bdf8');
+
+      // Подтягиваем остальных героев отряда за рывком воина
+      if (squad && squad.members) {
+        Object.keys(squad.members).forEach((id) => {
+          if (id === 'warrior') return;
+          const mate = squad.members[id];
+          if (!mate || mate.isDowned || !mate.mesh) return;
+          const clamped = this._clampToArena(
+            mate.mesh.position.x + this.dashDir.x * 3.8,
+            mate.mesh.position.z + this.dashDir.z * 3.8
+          );
+          mate.mesh.position.x = clamped.x;
+          mate.mesh.position.z = clamped.z;
+        });
+      }
+
+      this.skillCooldowns.S1 = 3.5;
+      return { used: true, cooldown: 3.5 };
+    }
+
+    if (slot === 'S2') {
+      // S2: Круговой удар вокруг воина
+      const radius = Math.max(2.8, this.attackRadius * 1.45);
+      const dmg = Math.round(this.attackDamage * 1.5);
+      this._spawnSlashRing(scene, this.mesh.position, radius, 0.25, '#60a5fa');
+      if (onHit) {
+        onHit(this.mesh.position, radius, dmg);
+      }
+      this.skillCooldowns.S2 = 4.5;
+      return { used: true, cooldown: 4.5 };
+    }
+
+    if (slot === 'S3') {
+      // S3: Ударная волна впереди себя с замедлением
+      const nearestMob = this._findNearestMob(mobs, 9);
+      const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
+      this._spawnForwardWave(scene, dir, onHit, mobs);
+      this.skillCooldowns.S3 = 6.0;
+      return { used: true, cooldown: 6.0 };
+    }
+
+    if (slot === 'ULT') {
+      // ULT: Круговой стан на 2 секунды
+      const radius = Math.max(4.4, this.attackRadius * 2.2);
+      const dmg = Math.round(this.attackDamage * 2.0);
+      this._spawnSlashRing(scene, this.mesh.position, radius, 0.4, '#facc15');
+      this._applyStunToMobsInRadius(mobs, this.mesh.position, radius, 2.0);
+      if (onHit) {
+        onHit(this.mesh.position, radius, dmg);
+      }
+      this.skillCooldowns.ULT = 10.0;
+      return { used: true, cooldown: 10.0 };
+    }
+
+    return { used: false, cooldown: 0 };
   }
 
   _spawnProjectile(scene, type, dir, onHit) {
@@ -142,26 +287,27 @@ export class Player {
   }
 
   performAttack(scene, onHit, mobs = []) {
-      const aimRange = Math.max(7.5, this.attackRadius * 2.4);
-      const nearestMob = this._findNearestMob(mobs, aimRange);
-      const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
-      
-      if (this.heroId === 'archer') {
-        this._spawnProjectile(scene, 'arrow', dir, onHit);
-        return;
-      }
-      
-      if (this.heroId === 'mage') {
-        this._spawnProjectile(scene, 'orb', dir, onHit);
-        return;
-      }
-      
-      // Воин: ближний удар по кругу вокруг героя
-      this._spawnSlashRing(scene, this.mesh.position, this.attackRadius, 0.18);
-      if (onHit) {
-        onHit(this.mesh.position, this.attackRadius, this.attackDamage);
-      }
+    const aimRange = Math.max(7.5, this.attackRadius * 2.4);
+    const nearestMob = this._findNearestMob(mobs, aimRange);
+    const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
+
+    if (this.heroId === 'archer') {
+      this._spawnProjectile(scene, 'arrow', dir, onHit);
+      return;
     }
+
+    if (this.heroId === 'mage') {
+      this._spawnProjectile(scene, 'orb', dir, onHit);
+      return;
+    }
+
+    // Воин: одиночная автоатака по одному ближайшему мобу в радиусе удара
+    this._spawnSlashRing(scene, this.mesh.position, this.attackRadius * 0.85, 0.16);
+    const singleTarget = this._findNearestMob(mobs, this.attackRadius + 0.6);
+    if (singleTarget && onHit) {
+      onHit(singleTarget.mesh.position, 0.35, this.attackDamage);
+    }
+  }
 
   initControls() {
     const keys = {};
@@ -192,6 +338,47 @@ export class Player {
     const len = Math.hypot(x, z);
     this.keyInput.x = len > 0 ? x / len : 0;
     this.keyInput.z = len > 0 ? z / len : 0;
+  }
+
+  _updateWaves(dt, scene) {
+    for (let i = this.waveEffects.length - 1; i >= 0; i--) {
+      const w = this.waveEffects[i];
+      const step = w.speed * dt;
+      w.mesh.position.x += w.dirX * step;
+      w.mesh.position.z += w.dirZ * step;
+      w.traveled += step;
+
+      if (Array.isArray(w.mobs)) {
+        for (let m = 0; m < w.mobs.length; m++) {
+          const mob = w.mobs[m];
+          if (!mob || !mob.mesh || w.hitIds.has(mob)) continue;
+          const dist = Math.hypot(
+            mob.mesh.position.x - w.mesh.position.x,
+            mob.mesh.position.z - w.mesh.position.z
+          );
+          if (dist <= 1.65) {
+            w.hitIds.add(mob);
+            if (!mob.baseSpeed) mob.baseSpeed = mob.speed;
+            mob.speed = mob.baseSpeed * 0.45;
+            mob.slowTimer = Math.max(mob.slowTimer || 0, 2.2);
+            if (w.onHit) {
+              w.onHit(mob.mesh.position, 0.4, w.damage);
+            }
+          }
+        }
+      }
+
+      const outOfBounds =
+        Math.abs(w.mesh.position.x) > ARENA_SIZE.width / 2 ||
+        Math.abs(w.mesh.position.z) > ARENA_SIZE.depth / 2;
+
+      if (w.traveled >= w.maxDist || outOfBounds) {
+        if (scene) scene.remove(w.mesh);
+        w.mesh.geometry.dispose();
+        w.mesh.material.dispose();
+        this.waveEffects.splice(i, 1);
+      }
+    }
   }
 
   updateProjectiles(dt, scene, mobs) {
@@ -246,10 +433,25 @@ export class Player {
       p.mesh.material.dispose();
     }
     this.projectiles.length = 0;
+
+    for (let i = this.waveEffects.length - 1; i >= 0; i--) {
+      const w = this.waveEffects[i];
+      if (scene) scene.remove(w.mesh);
+      w.mesh.geometry.dispose();
+      w.mesh.material.dispose();
+    }
+    this.waveEffects.length = 0;
   }
 
   update(dt, scene, mobs = []) {
+    Object.keys(this.skillCooldowns).forEach((key) => {
+      if (this.skillCooldowns[key] > 0) {
+        this.skillCooldowns[key] = Math.max(0, this.skillCooldowns[key] - dt);
+      }
+    });
+
     this.updateProjectiles(dt, scene, mobs);
+    this._updateWaves(dt, scene);
 
     if (this.slashEffect && this.slashTimer > 0) {
       this.slashTimer -= dt;
@@ -272,23 +474,34 @@ export class Player {
       this.moveInput.z = this.keyInput.z;
     }
 
+    if (this.dashTimer > 0) {
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
+      const next = this._clampToArena(
+        this.mesh.position.x + this.dashDir.x * this.dashSpeed * dt,
+        this.mesh.position.z + this.dashDir.z * this.dashSpeed * dt
+      );
+      this.mesh.position.x = next.x;
+      this.mesh.position.z = next.z;
+      return;
+    }
+
     const { x, z } = this.moveInput;
     if (x === 0 && z === 0) return;
 
-    this.mesh.position.x += x * this.speed * dt;
-    this.mesh.position.z += z * this.speed * dt;
-
-    const limitX = ARENA_SIZE.width / 2 - this.radius - 0.3;
-    const limitZ = ARENA_SIZE.depth / 2 - this.radius - 0.3;
-    this.mesh.position.x = THREE.MathUtils.clamp(this.mesh.position.x, -limitX, limitX);
-    this.mesh.position.z = THREE.MathUtils.clamp(this.mesh.position.z, -limitZ, limitZ);
+    const clamped = this._clampToArena(
+      this.mesh.position.x + x * this.speed * dt,
+      this.mesh.position.z + z * this.speed * dt
+    );
+    this.mesh.position.x = clamped.x;
+    this.mesh.position.z = clamped.z;
 
     const targetAngle = Math.atan2(x, z);
     const currentQuat = this.mesh.quaternion;
     const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), targetAngle);
     currentQuat.slerp(targetQuat, Math.min(1, dt * 14));
   }
-    _findNearestMob(mobs, maxDist = 14) {
+
+  _findNearestMob(mobs, maxDist = 14) {
     if (!Array.isArray(mobs) || mobs.length === 0) return null;
 
     let nearest = null;

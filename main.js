@@ -36,7 +36,7 @@ function clearRespawnTimers() {
 function clearAllMobs() {
   for (let i = mobs.length - 1; i >= 0; i--) {
     scene.remove(mobs[i].mesh);
-    mobs[i].hpBar.destroy();
+    mobs[i].hpBar?.destroy?.();
   }
   mobs.length = 0;
 }
@@ -64,7 +64,6 @@ function spawnMob(speed = 2.6, maxHp = 70) {
     destroy() {}
   };
 
-  // Используем HealthBar, если он подключён на сцене
   import('./healthBar.js').then(({ HealthBar }) => {
     const bar = new HealthBar({
       offsetY: 1.3,
@@ -83,10 +82,13 @@ function spawnMob(speed = 2.6, maxHp = 70) {
   mobs.push({
     mesh,
     speed,
+    baseSpeed: speed,
     hp: maxHp,
     maxHp,
     hpBar,
-    hitCooldown: 0
+    hitCooldown: 0,
+    slowTimer: 0,
+    stunTimer: 0
   });
 }
 
@@ -116,6 +118,7 @@ function removeMob(index) {
 function applyDamageToMobs(center, radius, damage) {
   for (let i = mobs.length - 1; i >= 0; i--) {
     const mob = mobs[i];
+    if (!mob) continue;
     const dx = mob.mesh.position.x - center.x;
     const dz = mob.mesh.position.z - center.z;
     const dist = Math.hypot(dx, dz);
@@ -133,6 +136,10 @@ function applyDamageToMobs(center, radius, damage) {
   }
 }
 
+const pauseManager = new PauseManager({
+  onExitToMenu: resetLevelToMenu
+});
+
 const attackButton = new AttackButton({
   cooldown: 0.55,
   onAttack: triggerHeroAttack
@@ -144,6 +151,14 @@ const squad = new SquadManager(scene, {
     attackButton.cooldown = newLeader.attackCooldown ?? 0.55;
     attackButton.remainingCooldown = 0;
     newLeader.onKeyboardAttack(triggerHeroAttack);
+
+    // Синхронизируем КД кнопок HUD с кулдаунами выбранного героя
+    if (newLeader.skillCooldowns) {
+      rightHud.skillCooldowns[0] = newLeader.skillCooldowns.S1 || 0;
+      rightHud.skillCooldowns[1] = newLeader.skillCooldowns.S2 || 0;
+      rightHud.skillCooldowns[2] = newLeader.skillCooldowns.S3 || 0;
+      rightHud.skillCooldowns[3] = newLeader.skillCooldowns.ULT || 0;
+    }
   },
   onSquadDefeated: () => {
     hasActiveRun = false;
@@ -158,22 +173,34 @@ const rightHud = new RightCombatHUD({
     if (!pauseManager.isGameplayActive) return;
     squad.setActiveHero(heroId);
   },
-  onSkill: (skillIndex) => {
-    if (!pauseManager.isGameplayActive) return;
+  onSkill: (skillIndex, slotName) => {
+    const resolvedSlot = slotName || (skillIndex === 3 ? 'ULT' : `S${skillIndex + 1}`);
+    console.log('[HUD Skill Click]', {
+      resolvedSlot,
+      isGameplayActive: pauseManager.isGameplayActive,
+      leader: squad.getLeader()?.heroId,
+      hasUseSkill: typeof squad.getLeader()?.useSkill
+    });
+
+    if (!pauseManager.isGameplayActive) return 0;
     const leader = squad.getLeader();
-    if (!leader || leader.isDowned) return;
+    if (!leader || leader.isDowned) return 0;
+    if (typeof leader.useSkill !== 'function') return 0;
 
-    const mult = skillIndex === 3 ? 2.2 : 1.35;
-    const radiusMult = skillIndex === 3 ? 1.45 : 1.15;
-
-    leader.performAttack(
+    const result = leader.useSkill(
+      resolvedSlot,
       scene,
+      mobs,
       (center, radius, damage) => {
-        applyDamageToMobs(center, radius * radiusMult, damage * mult);
+        applyDamageToMobs(center, radius, damage);
       },
-      mobs
+      squad
     );
+
+    console.log('[HUD Skill Result]', result);
+    return result?.used ? result.cooldown : 0;
   }
+
 });
 rightHud.hide();
 
@@ -200,6 +227,7 @@ function resumeCurrentGame() {
 }
 
 function resetLevelToMenu() {
+  clearRespawnTimers();
   squad.setVisible(false);
   rightHud.hide();
   attackButton.btn.style.display = 'none';
@@ -209,9 +237,6 @@ function resetLevelToMenu() {
   mainMenu.show(hasActiveRun);
 }
 
-const pauseManager = new PauseManager({
-  onExitToMenu: resetLevelToMenu
-});
 pauseManager.enterMenu();
 
 function startGameWithHero(heroId) {
@@ -268,19 +293,46 @@ function animate(now) {
 
     const currentLeader = squad.getLeader();
     if (currentLeader && !currentLeader.isDowned) {
-      const camTargetX = THREE.MathUtils.clamp(currentLeader.mesh.position.x * 0.45, -5, 5);
-      const camTargetZ = 13.5 + THREE.MathUtils.clamp(currentLeader.mesh.position.z * 0.35, -3, 3);
-      const camTargetY = 17.5;
+      const px = currentLeader.mesh.position.x;
+      const pz = currentLeader.mesh.position.z;
 
-      camera.position.x = THREE.MathUtils.lerp(camera.position.x, camTargetX, dt * 6);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, camTargetY, dt * 6);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, camTargetZ, dt * 6);
-      camera.lookAt(camTargetX * 0.8, 0, -0.5 + currentLeader.mesh.position.z * 0.25);
+      const maxCamX = ARENA_SIZE.width * 0.5 - 8;
+      const maxCamZOffset = ARENA_SIZE.depth * 0.5 - 8;
+
+      const camTargetX = THREE.MathUtils.clamp(px, -maxCamX, maxCamX);
+      const camTargetZ = 17 + THREE.MathUtils.clamp(pz, -maxCamZOffset, maxCamZOffset);
+      const camTargetY = 22;
+
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, camTargetX, dt * 7);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, camTargetY, dt * 7);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, camTargetZ, dt * 7);
+      camera.lookAt(camTargetX, 0, camTargetZ - 17);
 
       for (let i = mobs.length - 1; i >= 0; i--) {
         const mob = mobs[i];
+        if (!mob) continue;
+
+        if (mob.hp <= 0) {
+          removeMob(i);
+          continue;
+        }
+
         if (mob.hitCooldown > 0) {
           mob.hitCooldown = Math.max(0, mob.hitCooldown - dt);
+        }
+
+        if (mob.slowTimer > 0) {
+          mob.slowTimer = Math.max(0, mob.slowTimer - dt);
+          if (mob.slowTimer === 0 && typeof mob.baseSpeed === 'number') {
+            mob.speed = mob.baseSpeed;
+          }
+        }
+
+        if (mob.stunTimer > 0) {
+          mob.stunTimer = Math.max(0, mob.stunTimer - dt);
+          mob.hpBar?.setRatio?.(mob.hp, mob.maxHp);
+          mob.hpBar?.updatePosition?.(mob.mesh.position, camera);
+          continue;
         }
 
         const dx = currentLeader.mesh.position.x - mob.mesh.position.x;
