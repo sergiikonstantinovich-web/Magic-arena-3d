@@ -136,6 +136,40 @@ function applyDamageToMobs(center, radius, damage) {
   }
 }
 
+function applySingleTargetDamage(targetPos, damage) {
+  if (!targetPos || mobs.length === 0) return;
+
+  let bestIndex = -1;
+  let bestDist = 1.35;
+
+  for (let i = mobs.length - 1; i >= 0; i--) {
+    const mob = mobs[i];
+    if (!mob || !mob.mesh) continue;
+    const dx = mob.mesh.position.x - targetPos.x;
+    const dz = mob.mesh.position.z - targetPos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      bestIndex = i;
+    }
+  }
+
+  if (bestIndex !== -1) {
+    const mob = mobs[bestIndex];
+    mob.hp -= damage;
+    const dx = mob.mesh.position.x - targetPos.x;
+    const dz = mob.mesh.position.z - targetPos.z;
+    const len = Math.hypot(dx, dz);
+    if (len > 0.001) {
+      mob.mesh.position.x += (dx / len) * 0.45;
+      mob.mesh.position.z += (dz / len) * 0.45;
+    }
+    if (mob.hp <= 0) {
+      removeMob(bestIndex);
+    }
+  }
+}
+
 const pauseManager = new PauseManager({
   onExitToMenu: resetLevelToMenu
 });
@@ -152,7 +186,6 @@ const squad = new SquadManager(scene, {
     attackButton.remainingCooldown = 0;
     newLeader.onKeyboardAttack(triggerHeroAttack);
 
-    // Синхронизируем КД кнопок HUD с кулдаунами выбранного героя
     if (newLeader.skillCooldowns) {
       rightHud.skillCooldowns[0] = newLeader.skillCooldowns.S1 || 0;
       rightHud.skillCooldowns[1] = newLeader.skillCooldowns.S2 || 0;
@@ -251,8 +284,8 @@ function triggerHeroAttack() {
 
   leader.performAttack(
     scene,
-    (center, radius, damage) => {
-      applyDamageToMobs(center, radius, damage);
+    (targetPos, _radius, damage) => {
+      applySingleTargetDamage(targetPos, damage);
     },
     mobs
   );
@@ -328,8 +361,8 @@ function animate(now) {
     attackButton.update(dt);
     rightHud.update(dt, squad, squad.activeHeroId);
 
-    squad.update(dt, joystick.state, mobs, (center, radius, damage) => {
-      applyDamageToMobs(center, radius, damage);
+    squad.update(dt, joystick.state, mobs, (targetPos, _radius, damage) => {
+      applySingleTargetDamage(targetPos, damage);
     });
 
     const currentLeader = squad.getLeader();
@@ -433,8 +466,6 @@ function animate(now) {
     }
   }
 }
-
-
 
 window.__setLoaderProgress?.(85, 'Подготовка арены...');
 renderer.render(scene, camera);

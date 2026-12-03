@@ -14,12 +14,33 @@ export class RightCombatHUD {
     this.skillButtons = [];
     this.heroButtons = {};
     this.order = ['warrior', 'archer', 'mage'];
+    this.currentHeroId = 'warrior';
 
     this.activeHold = null;
 
     this._createDom();
     this._createAimJoystickDom();
+    this._createHeroChargeBarDom();
     this._bindGlobalHoldEvents();
+  }
+
+  _supportsAimHoldForHero(heroId, idx) {
+    // idx: 0 = S1, 1 = S2, 2 = S3, 3 = ULT
+    if (heroId === 'warrior') {
+      return idx === 2; // Только S3 (волна)
+    }
+    if (heroId === 'archer') {
+      return idx === 2 || idx === 3; // S3 и ULT (S2 без джойстика)
+    }
+    if (heroId === 'mage') {
+      return idx === 1 || idx === 2 || idx === 3; // S2, S3, ULT
+    }
+    return false;
+  }
+
+  _shouldShowChargeBar(heroId, idx) {
+    // Полоска зажатия только у лучника на ульте
+    return heroId === 'archer' && idx === 3;
   }
 
   _createDom() {
@@ -109,11 +130,12 @@ export class RightCombatHUD {
           }
         }, 90);
 
-        const supportsAimHold = idx === 1 || idx === 2 || idx === 3;
+        const supportsAimHold = this._supportsAimHoldForHero(this.currentHeroId, idx);
         if (supportsAimHold && this.onSkillStart) {
           const rect = btn.getBoundingClientRect();
           const originX = rect.left + rect.width / 2;
           const originY = rect.top + rect.height / 2;
+          const showCharge = this._shouldShowChargeBar(this.currentHeroId, idx);
 
           this.activeHold = {
             idx,
@@ -125,10 +147,11 @@ export class RightCombatHUD {
             dx: 0,
             dy: 0,
             hasDragged: false,
-            chargeTime: 0
+            chargeTime: 0,
+            showCharge
           };
 
-          this._showAimJoystick(originX, originY, idx === 3);
+          this._showAimJoystick(originX, originY, showCharge);
           this.onSkillStart(idx, slotName);
           return;
         }
@@ -237,53 +260,69 @@ export class RightCombatHUD {
       transform: 'translate3d(0, 0, 0)'
     });
 
-    this.aimChargeBarWrap = document.createElement('div');
-    Object.assign(this.aimChargeBarWrap.style, {
-      position: 'absolute',
-      left: '14px',
-      right: '14px',
-      bottom: '-18px',
-      height: '7px',
+    this.aimPad.appendChild(this.aimKnob);
+    document.body.appendChild(this.aimPad);
+  }
+
+  _createHeroChargeBarDom() {
+    // Полоска зажатия ульты лучника — под героем ближе к центру экрана
+    this.heroChargeBarWrap = document.createElement('div');
+    this.heroChargeBarWrap.id = 'archer-ult-charge-bar';
+    Object.assign(this.heroChargeBarWrap.style, {
+      position: 'fixed',
+      left: '50%',
+      top: '63%',
+      width: '124px',
+      height: '9px',
+      marginLeft: '-62px',
       borderRadius: '999px',
-      background: 'rgba(15, 23, 42, 0.85)',
-      border: '1px solid rgba(250, 204, 21, 0.6)',
+      background: 'rgba(15, 23, 42, 0.88)',
+      border: '1.5px solid rgba(250, 204, 21, 0.85)',
       overflow: 'hidden',
-      display: 'none'
+      pointerEvents: 'none',
+      zIndex: '1200',
+      display: 'none',
+      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.5)'
     });
 
-    this.aimChargeBarFill = document.createElement('div');
-    Object.assign(this.aimChargeBarFill.style, {
+    this.heroChargeBarFill = document.createElement('div');
+    Object.assign(this.heroChargeBarFill.style, {
       width: '0%',
       height: '100%',
       background: 'linear-gradient(90deg, #4ade80, #facc15, #ef4444)',
       transition: 'width 0.04s linear'
     });
 
-    this.aimChargeBarWrap.appendChild(this.aimChargeBarFill);
-    this.aimPad.appendChild(this.aimKnob);
-    this.aimPad.appendChild(this.aimChargeBarWrap);
-    document.body.appendChild(this.aimPad);
+    this.heroChargeBarWrap.appendChild(this.heroChargeBarFill);
+    document.body.appendChild(this.heroChargeBarWrap);
   }
 
   _showAimJoystick(x, y, showChargeBar) {
-    if (!this.aimPad) return;
-    this.aimPad.style.left = `${Math.round(x)}px`;
-    this.aimPad.style.top = `${Math.round(y)}px`;
-    this.aimPad.style.display = 'block';
+    if (this.aimPad) {
+      this.aimPad.style.left = `${Math.round(x)}px`;
+      this.aimPad.style.top = `${Math.round(y)}px`;
+      this.aimPad.style.display = 'block';
+    }
     if (this.aimKnob) {
       this.aimKnob.style.transform = 'translate3d(0px, 0px, 0)';
     }
-    if (this.aimChargeBarWrap) {
-      this.aimChargeBarWrap.style.display = showChargeBar ? 'block' : 'none';
+    if (this.heroChargeBarWrap) {
+      this.heroChargeBarWrap.style.display = showChargeBar ? 'block' : 'none';
     }
-    if (this.aimChargeBarFill) {
-      this.aimChargeBarFill.style.width = '0%';
+    if (this.heroChargeBarFill) {
+      this.heroChargeBarFill.style.width = '0%';
     }
   }
 
   _hideAimJoystick() {
     if (this.aimPad) {
       this.aimPad.style.display = 'none';
+    }
+    if (this.heroChargeBarWrap) {
+      this.heroChargeBarWrap.style.display = 'none';
+    }
+    if (this.heroChargeBarFill) {
+      this.heroChargeBarFill.style.width = '0%';
     }
   }
 
@@ -319,7 +358,7 @@ export class RightCombatHUD {
           aimX: this.activeHold.dx,
           aimZ: this.activeHold.dy,
           hasAim: this.activeHold.hasDragged,
-          chargeRatio: Math.min(1, this.activeHold.chargeTime / 1.2)
+          chargeRatio: this.activeHold.showCharge ? Math.min(1, this.activeHold.chargeTime / 1.2) : 0
         });
       }
     });
@@ -337,7 +376,7 @@ export class RightCombatHUD {
         aimX: hold.dx,
         aimZ: hold.dy,
         hasAim: hold.hasDragged,
-        chargeRatio: Math.min(1, hold.chargeTime / 1.2)
+        chargeRatio: hold.showCharge ? Math.min(1, hold.chargeTime / 1.2) : 0
       };
 
       let usedCd = 0;
@@ -366,11 +405,15 @@ export class RightCombatHUD {
   }
 
   update(dt, squad, activeHeroId) {
+    if (activeHeroId) {
+      this.currentHeroId = activeHeroId;
+    }
+
     if (this.activeHold) {
       this.activeHold.chargeTime += dt;
-      const chargeRatio = Math.min(1, this.activeHold.chargeTime / 1.2);
-      if (this.activeHold.idx === 3 && this.aimChargeBarFill) {
-        this.aimChargeBarFill.style.width = `${Math.round(chargeRatio * 100)}%`;
+      const chargeRatio = this.activeHold.showCharge ? Math.min(1, this.activeHold.chargeTime / 1.2) : 0;
+      if (this.activeHold.showCharge && this.heroChargeBarFill) {
+        this.heroChargeBarFill.style.width = `${Math.round(chargeRatio * 100)}%`;
       }
       if (this.onSkillMove) {
         this.onSkillMove(this.activeHold.idx, this.activeHold.slotName, {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ARENA_SIZE } from './scene.js';
 import { HERO_CLASSES } from './heroes.js';
+import { buildHeroVisual } from './heroMeshes.js';
 
 export class Player {
   constructor(scene, config = HERO_CLASSES.warrior) {
@@ -53,25 +54,7 @@ export class Player {
     };
 
     this.mesh = new THREE.Group();
-
-    const body = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.45, 0.9, 6, 12),
-      new THREE.MeshStandardMaterial({ color: config.color, roughness: 0.4 })
-    );
-    body.position.y = 0.9;
-    body.castShadow = true;
-    this.mesh.add(body);
-
-    const visor = new THREE.Mesh(
-      new THREE.BoxGeometry(0.45, 0.22, 0.35),
-      new THREE.MeshStandardMaterial({
-        color: config.visorColor,
-        emissive: config.visorColor,
-        emissiveIntensity: 0.35
-      })
-    );
-    visor.position.set(0, 1.25, 0.42);
-    this.mesh.add(visor);
+    buildHeroVisual(this.mesh, config);
 
     this.mesh.position.set(0, 0, 5);
     scene.add(this.mesh);
@@ -225,10 +208,15 @@ export class Player {
     }
   }
 
+  _supportsAimHold(slot) {
+    if (this.heroId === 'warrior') return slot === 'S3';
+    if (this.heroId === 'archer') return slot === 'S3' || slot === 'ULT';
+    if (this.heroId === 'mage') return slot === 'S2' || slot === 'S3' || slot === 'ULT';
+    return false;
+  }
+
   beginAimSkill(slot, scene, mobs = [], aimData = {}) {
-    if (this.heroId !== 'archer' && this.heroId !== 'mage') return;
-    if (this.heroId === 'archer' && slot !== 'S3' && slot !== 'ULT') return;
-    if (this.heroId === 'mage' && slot !== 'S2' && slot !== 'S3' && slot !== 'ULT') return;
+    if (!this._supportsAimHold(slot)) return;
     if ((this.skillCooldowns[slot] || 0) > 0) return;
 
     this.clearAimPreview(scene);
@@ -237,7 +225,7 @@ export class Player {
   }
 
   updateAimSkill(slot, scene, mobs = [], aimData = {}) {
-    if (this.heroId !== 'archer' && this.heroId !== 'mage') return;
+    if (!this._supportsAimHold(slot)) return;
     if (this.aimingSlot !== slot || !scene) return;
 
     const resolved = this._resolveAimTarget(mobs, aimData, slot === 'ULT' ? 7.5 : 6.5);
@@ -254,9 +242,29 @@ export class Player {
       if (child.material) child.material.dispose();
     }
 
+    if (this.heroId === 'warrior' && slot === 'S3') {
+      // Индикатор волны воина на земле
+      const waveLen = 7.5;
+      const geo = new THREE.BoxGeometry(2.6, 0.22, waveLen);
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#38bdf8',
+        transparent: true,
+        opacity: 0.42
+      });
+      const wavePreview = new THREE.Mesh(geo, mat);
+      const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
+      wavePreview.rotation.y = yaw;
+      wavePreview.position.set(
+        this.mesh.position.x + resolved.dirX * (waveLen * 0.5 + 0.9),
+        0.12,
+        this.mesh.position.z + resolved.dirZ * (waveLen * 0.5 + 0.9)
+      );
+      this.aimPreviewGroup.add(wavePreview);
+      return;
+    }
+
     if (this.heroId === 'mage') {
       if (slot === 'S2') {
-        // Небольшой круг прицела фаербола
         const geo = new THREE.RingGeometry(0.25, 1.85, 24);
         geo.rotateX(-Math.PI / 2);
         const mat = new THREE.MeshBasicMaterial({
@@ -269,7 +277,6 @@ export class Player {
         ring.position.set(resolved.targetX, 0.08, resolved.targetZ);
         this.aimPreviewGroup.add(ring);
       } else if (slot === 'S3') {
-        // Полоска стены огня
         const geo = new THREE.BoxGeometry(5.8, 0.35, 1.35);
         const mat = new THREE.MeshBasicMaterial({
           color: '#f97316',
@@ -281,7 +288,6 @@ export class Player {
         wallPreview.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
         this.aimPreviewGroup.add(wallPreview);
       } else if (slot === 'ULT') {
-        // Большой массовый круг огненного града
         const geo = new THREE.RingGeometry(0.4, 5.2, 36);
         geo.rotateX(-Math.PI / 2);
         const mat = new THREE.MeshBasicMaterial({
@@ -297,39 +303,41 @@ export class Player {
       return;
     }
 
-    if (slot === 'S3') {
-      const boxWidth = 6.2;
-      const boxDepth = 4.2;
-      const boxHeight = 0.25;
-      const geo = new THREE.BoxGeometry(boxWidth, boxHeight, boxDepth);
-      const mat = new THREE.MeshBasicMaterial({
-        color: '#4ade80',
-        transparent: true,
-        opacity: 0.35
-      });
-      const rectMesh = new THREE.Mesh(geo, mat);
-      rectMesh.position.set(resolved.targetX, boxHeight * 0.5 + 0.04, resolved.targetZ);
-      rectMesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
-      this.aimPreviewGroup.add(rectMesh);
-    } else if (slot === 'ULT') {
-      const charge = aimData.chargeRatio ?? 0;
-      const beamLen = 18;
-      const beamWidth = 0.45 + charge * 0.65;
-      const geo = new THREE.BoxGeometry(beamWidth, 0.14, beamLen);
-      const mat = new THREE.MeshBasicMaterial({
-        color: charge > 0.75 ? '#facc15' : '#fde047',
-        transparent: true,
-        opacity: 0.45 + charge * 0.35
-      });
-      const beamMesh = new THREE.Mesh(geo, mat);
-      const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
-      beamMesh.rotation.y = yaw;
-      beamMesh.position.set(
-        this.mesh.position.x + resolved.dirX * (beamLen * 0.5 + 0.8),
-        0.1,
-        this.mesh.position.z + resolved.dirZ * (beamLen * 0.5 + 0.8)
-      );
-      this.aimPreviewGroup.add(beamMesh);
+    if (this.heroId === 'archer') {
+      if (slot === 'S3') {
+        const boxWidth = 6.2;
+        const boxDepth = 4.2;
+        const boxHeight = 0.25;
+        const geo = new THREE.BoxGeometry(boxWidth, boxHeight, boxDepth);
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#4ade80',
+          transparent: true,
+          opacity: 0.35
+        });
+        const rectMesh = new THREE.Mesh(geo, mat);
+        rectMesh.position.set(resolved.targetX, boxHeight * 0.5 + 0.04, resolved.targetZ);
+        rectMesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
+        this.aimPreviewGroup.add(rectMesh);
+      } else if (slot === 'ULT') {
+        const charge = aimData.chargeRatio ?? 0;
+        const beamLen = 18;
+        const beamWidth = 0.45 + charge * 0.65;
+        const geo = new THREE.BoxGeometry(beamWidth, 0.14, beamLen);
+        const mat = new THREE.MeshBasicMaterial({
+          color: charge > 0.75 ? '#facc15' : '#fde047',
+          transparent: true,
+          opacity: 0.45 + charge * 0.35
+        });
+        const beamMesh = new THREE.Mesh(geo, mat);
+        const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
+        beamMesh.rotation.y = yaw;
+        beamMesh.position.set(
+          this.mesh.position.x + resolved.dirX * (beamLen * 0.5 + 0.8),
+          0.1,
+          this.mesh.position.z + resolved.dirZ * (beamLen * 0.5 + 0.8)
+        );
+        this.aimPreviewGroup.add(beamMesh);
+      }
     }
   }
 
@@ -589,7 +597,6 @@ export class Player {
 
     if (this.heroId === 'mage') {
       if (slot === 'S1') {
-        // S1: Щит-купол для всей команды на 2.5 сек (80% защиты от любого урона)
         if (squad && squad.members) {
           Object.keys(squad.members).forEach((id) => {
             const mate = squad.members[id];
@@ -605,7 +612,6 @@ export class Player {
       }
 
       if (slot === 'S2') {
-        // S2: Фаербол малого радиуса с поджогом на 2 сек
         const resolved = this._resolveAimTarget(mobs, aimData, 6.5);
         this.mesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
         this._spawnFireball(scene, resolved.dirX, resolved.dirZ, onHit, mobs);
@@ -615,7 +621,6 @@ export class Player {
       }
 
       if (slot === 'S3') {
-        // S3: Стена огня на 2 сек — урон чуть выше фаербола, поджиг 2 сек + замедление
         const resolved = this._resolveAimTarget(mobs, aimData, 6.5);
         const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
         this.mesh.rotation.y = yaw;
@@ -626,7 +631,6 @@ export class Player {
       }
 
       if (slot === 'ULT') {
-        // ULT: Большой массовый огненный град без контроля
         const resolved = this._resolveAimTarget(mobs, aimData, 7.5);
         this.mesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
         this._spawnFireStormUlt(scene, resolved.targetX, resolved.targetZ, onHit, mobs);
@@ -726,6 +730,7 @@ export class Player {
     }
 
     if (slot === 'S2') {
+      // S2 воина без джойстика прицеливания
       const radius = Math.max(2.8, this.attackRadius * 1.45);
       const dmg = Math.round(this.attackDamage * 1.5);
       this._spawnSlashRing(scene, this.mesh.position, radius, 0.25, '#60a5fa');
@@ -737,21 +742,22 @@ export class Player {
     }
 
     if (slot === 'S3') {
-      const nearestMob = this._findNearestMob(mobs, 9);
-      const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
+      // S3 воина — волна по прицелу/направлению
+      const resolved = this._resolveAimTarget(mobs, aimData, 5.0);
+      const dir = { x: resolved.dirX, z: resolved.dirZ };
+      this.mesh.rotation.y = Math.atan2(dir.x, dir.z);
       this._spawnForwardWave(scene, dir, onHit, mobs);
+      this.clearAimPreview(scene);
       this.skillCooldowns.S3 = 6.0;
       return { used: true, cooldown: 6.0 };
     }
 
     if (slot === 'ULT') {
+      // Ульт воина — чистый стан без урона, без джойстика и без зажатия
       const radius = Math.max(4.4, this.attackRadius * 2.2);
-      const dmg = Math.round(this.attackDamage * 2.0);
-      this._spawnSlashRing(scene, this.mesh.position, radius, 0.4, '#facc15');
-      this._applyStunToMobsInRadius(mobs, this.mesh.position, radius, 2.0);
-      if (onHit) {
-        onHit(this.mesh.position, radius, dmg);
-      }
+      this.clearAimPreview(scene);
+      this._spawnSlashRing(scene, this.mesh.position, radius, 0.35, '#facc15');
+      this._applyStunToMobsInRadius(mobs, this.mesh.position, radius, 2.2);
       this.skillCooldowns.ULT = 10.0;
       return { used: true, cooldown: 10.0 };
     }
@@ -759,7 +765,7 @@ export class Player {
     return { used: false, cooldown: 0 };
   }
 
-  _spawnProjectile(scene, type, dir, onHit) {
+  _spawnProjectile(scene, type, dir, onHit, targetMob = null) {
     const isArrow = type === 'arrow';
     const geo = isArrow
       ? new THREE.ConeGeometry(0.16, 0.85, 8)
@@ -796,7 +802,9 @@ export class Player {
       speed: (isArrow ? 20 : 13.5) * speedMult,
       maxRange: Math.max(5.5, this.attackRadius * 2.1),
       traveled: 0,
-      splashRadius: isArrow ? 0.65 : 1.85,
+      splashRadius: 0.45,
+      targetMob,
+      singleTarget: true,
       damage: this.attackDamage,
       onHit
     });
@@ -808,18 +816,23 @@ export class Player {
     const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
 
     if (this.heroId === 'archer') {
-      this._spawnProjectile(scene, 'arrow', dir, onHit);
+      if (nearestMob) {
+        this._spawnProjectile(scene, 'arrow', dir, onHit, nearestMob);
+      }
       return;
     }
 
     if (this.heroId === 'mage') {
-      this._spawnProjectile(scene, 'orb', dir, onHit);
+      if (nearestMob) {
+        this._spawnProjectile(scene, 'orb', dir, onHit, nearestMob);
+      }
       return;
     }
 
-    this._spawnSlashRing(scene, this.mesh.position, this.attackRadius * 0.85, 0.16);
+    // Автоатака воина — только по одной ближайшей цели (без массового удара и без кольца на земле)
     const singleTarget = this._findNearestMob(mobs, this.attackRadius + 0.6);
     if (singleTarget && onHit) {
+      this._aimAtTarget(singleTarget.mesh.position);
       onHit(singleTarget.mesh.position, 0.35, this.attackDamage);
     }
   }
@@ -992,16 +1005,17 @@ export class Player {
         continue;
       }
 
-      let hitMob = false;
+      let hitTargetPos = null;
       if (Array.isArray(mobs)) {
         for (let m = 0; m < mobs.length; m++) {
           const mob = mobs[m];
+          if (!mob || !mob.mesh) continue;
           const dist = Math.hypot(
             mob.mesh.position.x - p.mesh.position.x,
             mob.mesh.position.z - p.mesh.position.z
           );
           if (dist <= p.splashRadius + 0.55) {
-            hitMob = true;
+            hitTargetPos = mob.mesh.position;
             break;
           }
         }
@@ -1011,10 +1025,14 @@ export class Player {
         Math.abs(p.mesh.position.x) > ARENA_SIZE.width / 2 ||
         Math.abs(p.mesh.position.z) > ARENA_SIZE.depth / 2;
 
-      if (hitMob || p.traveled >= p.maxRange || outOfBounds) {
-        if (hitMob) {
+      if (hitTargetPos || p.traveled >= p.maxRange || outOfBounds) {
+        if (hitTargetPos) {
           if (p.onHit) {
-            p.onHit(p.mesh.position, p.splashRadius, p.damage);
+            if (p.singleTarget) {
+              p.onHit(hitTargetPos, 0.35, p.damage);
+            } else {
+              p.onHit(p.mesh.position, p.splashRadius, p.damage);
+            }
           }
           if (p.type === 'fireball') {
             this._applyBurnToMobsInRadius(
@@ -1025,15 +1043,9 @@ export class Player {
               p.burnTickDamage
             );
           }
-        }
-        if ((p.type === 'orb' || p.type === 'fireball') && hitMob && scene) {
-          this._spawnSlashRing(
-            scene,
-            p.mesh.position,
-            p.splashRadius,
-            0.22,
-            p.type === 'fireball' ? '#fb923c' : this.attackColor
-          );
+          if (p.type === 'fireball' && scene) {
+            this._spawnSlashRing(scene, p.mesh.position, p.splashRadius, 0.22, '#fb923c');
+          }
         }
         if (scene) {
           scene.remove(p.mesh);
