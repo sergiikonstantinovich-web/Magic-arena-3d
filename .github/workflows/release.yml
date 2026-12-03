@@ -59,6 +59,8 @@ jobs:
           [ -f heroes.js ] && cp heroes.js www/
           [ -f menu.js ] && cp menu.js www/
           [ -f pauseManager.js ] && cp pauseManager.js www/
+          [ -f rightCombatHud.js ] && cp rightCombatHud.js www/
+          [ -f squadManager.js ] && cp squadManager.js www/
 
           [ -d assets ] && cp -r assets www/
           [ -d audio ] && cp -r audio www/
