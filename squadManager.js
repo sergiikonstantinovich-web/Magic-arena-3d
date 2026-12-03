@@ -163,6 +163,9 @@ export class SquadManager {
         hero.clearAimPreview(this.scene);
       }
       if (hero?.mesh) hero.mesh.visible = visible && !hero.isDowned;
+      if (hero?.shieldDomeMesh) {
+        hero.shieldDomeMesh.visible = visible && !hero.isDowned && hero.shieldTimer > 0;
+      }
       if (bar?.container) bar.container.style.display = visible && !hero?.isDowned ? 'block' : 'none';
     });
 
@@ -206,7 +209,9 @@ export class SquadManager {
   damageLeader(amount) {
     const leader = this.getLeader();
     if (!leader || leader.isDowned) return;
-    leader.hp = Math.max(0, leader.hp - amount);
+    const reduction = leader.damageReduction || 0;
+    const finalDmg = amount * (1 - reduction);
+    leader.hp = Math.max(0, leader.hp - finalDmg);
     if (leader.hp <= 0) {
       this._handleHeroDowned(this.activeHeroId);
     }
@@ -296,6 +301,10 @@ export class SquadManager {
       if (!hero) return;
 
       if (heroId !== this.activeHeroId && !hero.isDowned) {
+        if (typeof hero._updateShieldDome === 'function') {
+          hero._updateShieldDome(dt, this.scene);
+        }
+
         if (hero.hasteTimer > 0) {
           hero.hasteTimer = Math.max(0, hero.hasteTimer - dt);
           if (hero.hasteTimer === 0) {

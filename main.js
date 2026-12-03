@@ -358,6 +358,22 @@ function animate(now) {
           continue;
         }
 
+        if (mob.burnTimer > 0) {
+          mob.burnTimer = Math.max(0, mob.burnTimer - dt);
+          mob.burnTickTimer = (mob.burnTickTimer ?? 0.5) - dt;
+          if (mob.burnTickTimer <= 0) {
+            mob.burnTickTimer = 0.5;
+            mob.hp -= mob.burnDamage || 6;
+            if (mob.hp <= 0) {
+              removeMob(i);
+              continue;
+            }
+          }
+          if (mob.burnTimer === 0) {
+            mob.burnDamage = 0;
+          }
+        }
+
         if (mob.hitCooldown > 0) {
           mob.hitCooldown = Math.max(0, mob.hitCooldown - dt);
         }
@@ -417,6 +433,7 @@ function animate(now) {
     }
   }
 }
+
 
 
 window.__setLoaderProgress?.(85, 'Подготовка арены...');

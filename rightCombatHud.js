@@ -109,7 +109,7 @@ export class RightCombatHUD {
           }
         }, 90);
 
-        const supportsAimHold = idx === 2 || idx === 3;
+        const supportsAimHold = idx === 1 || idx === 2 || idx === 3;
         if (supportsAimHold && this.onSkillStart) {
           const rect = btn.getBoundingClientRect();
           const originX = rect.left + rect.width / 2;
@@ -128,7 +128,6 @@ export class RightCombatHUD {
             chargeTime: 0
           };
 
-          console.log('[HUD Aim Hold Start]', { idx, slotName, originX, originY });
           this._showAimJoystick(originX, originY, idx === 3);
           this.onSkillStart(idx, slotName);
           return;
@@ -147,7 +146,6 @@ export class RightCombatHUD {
           }
         }
       };
-
 
       btn.addEventListener('pointerdown', handleSkillPress);
 

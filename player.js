@@ -23,6 +23,10 @@ export class Player {
     this.hasteMult = 1;
     this.rapidFireTimer = 0;
 
+    this.shieldTimer = 0;
+    this.damageReduction = 0;
+    this.shieldDomeMesh = null;
+
     this.moveInput = { x: 0, z: 0 };
     this.joystickInput = { x: 0, z: 0, active: false };
     this.keyInput = { x: 0, z: 0 };
@@ -32,6 +36,7 @@ export class Player {
     this.projectiles = [];
     this.waveEffects = [];
     this.volleyRainEffects = [];
+    this.fireWalls = [];
 
     this.aimPreviewGroup = null;
     this.aimingSlot = null;
@@ -84,6 +89,43 @@ export class Player {
     return this.baseSpeed * mult;
   }
 
+  applyShield(scene, duration = 2.5, reduction = 0.8) {
+    this.shieldTimer = Math.max(this.shieldTimer, duration);
+    this.damageReduction = Math.max(this.damageReduction, reduction);
+
+    if (!this.shieldDomeMesh && scene) {
+      const geo = new THREE.SphereGeometry(1.45, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55);
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#67e8f9',
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide
+      });
+      this.shieldDomeMesh = new THREE.Mesh(geo, mat);
+      this.shieldDomeMesh.position.set(this.mesh.position.x, 0.1, this.mesh.position.z);
+      scene.add(this.shieldDomeMesh);
+    }
+  }
+
+  _updateShieldDome(dt, scene) {
+    if (this.shieldTimer > 0) {
+      this.shieldTimer = Math.max(0, this.shieldTimer - dt);
+      if (this.shieldDomeMesh) {
+        this.shieldDomeMesh.visible = !this.isDowned;
+        this.shieldDomeMesh.position.set(this.mesh.position.x, 0.1, this.mesh.position.z);
+      }
+      if (this.shieldTimer === 0) {
+        this.damageReduction = 0;
+        if (this.shieldDomeMesh) {
+          if (scene) scene.remove(this.shieldDomeMesh);
+          this.shieldDomeMesh.geometry.dispose();
+          this.shieldDomeMesh.material.dispose();
+          this.shieldDomeMesh = null;
+        }
+      }
+    }
+  }
+
   setJoystickInput(x, z, force = 0) {
     if (force > 0) {
       this.joystickInput.x = x;
@@ -97,11 +139,13 @@ export class Player {
   }
 
   takeDamage(amount) {
-    this.hp = Math.max(0, this.hp - amount);
+    const finalDmg = amount * (1 - (this.damageReduction || 0));
+    this.hp = Math.max(0, this.hp - finalDmg);
     if (this.hp <= 0) {
       this.hp = this.maxHp;
       this.mesh.position.set(0, 0, 5);
     }
+    return finalDmg;
   }
 
   _getForwardVector() {
@@ -124,17 +168,16 @@ export class Player {
     };
   }
 
-  _resolveAimTarget(mobs, aimData = {}) {
+  _resolveAimTarget(mobs, aimData = {}, defaultDist = 6.5) {
     const { aimX = 0, aimZ = 0, hasAim = false } = aimData;
 
     if (hasAim) {
       const len = Math.hypot(aimX, aimZ);
       const nx = len > 0.001 ? aimX / len : 0;
       const nz = len > 0.001 ? aimZ / len : 1;
-      const dist = 6.5;
       const clamped = this._clampToArena(
-        this.mesh.position.x + nx * dist,
-        this.mesh.position.z + nz * dist
+        this.mesh.position.x + nx * defaultDist,
+        this.mesh.position.z + nz * defaultDist
       );
       return {
         dirX: nx,
@@ -159,8 +202,8 @@ export class Player {
 
     const fwd = this._getForwardVector();
     const clamped = this._clampToArena(
-      this.mesh.position.x + fwd.x * 6.5,
-      this.mesh.position.z + fwd.z * 6.5
+      this.mesh.position.x + fwd.x * defaultDist,
+      this.mesh.position.z + fwd.z * defaultDist
     );
     return {
       dirX: fwd.x,
@@ -183,8 +226,9 @@ export class Player {
   }
 
   beginAimSkill(slot, scene, mobs = [], aimData = {}) {
-    if (this.heroId !== 'archer') return;
-    if (slot !== 'S3' && slot !== 'ULT') return;
+    if (this.heroId !== 'archer' && this.heroId !== 'mage') return;
+    if (this.heroId === 'archer' && slot !== 'S3' && slot !== 'ULT') return;
+    if (this.heroId === 'mage' && slot !== 'S2' && slot !== 'S3' && slot !== 'ULT') return;
     if ((this.skillCooldowns[slot] || 0) > 0) return;
 
     this.clearAimPreview(scene);
@@ -193,10 +237,10 @@ export class Player {
   }
 
   updateAimSkill(slot, scene, mobs = [], aimData = {}) {
-    if (this.heroId !== 'archer') return;
+    if (this.heroId !== 'archer' && this.heroId !== 'mage') return;
     if (this.aimingSlot !== slot || !scene) return;
 
-    const resolved = this._resolveAimTarget(mobs, aimData);
+    const resolved = this._resolveAimTarget(mobs, aimData, slot === 'ULT' ? 7.5 : 6.5);
     this.mesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
 
     if (!this.aimPreviewGroup) {
@@ -210,8 +254,50 @@ export class Player {
       if (child.material) child.material.dispose();
     }
 
+    if (this.heroId === 'mage') {
+      if (slot === 'S2') {
+        // Небольшой круг прицела фаербола
+        const geo = new THREE.RingGeometry(0.25, 1.85, 24);
+        geo.rotateX(-Math.PI / 2);
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#fb923c',
+          transparent: true,
+          opacity: 0.55,
+          side: THREE.DoubleSide
+        });
+        const ring = new THREE.Mesh(geo, mat);
+        ring.position.set(resolved.targetX, 0.08, resolved.targetZ);
+        this.aimPreviewGroup.add(ring);
+      } else if (slot === 'S3') {
+        // Полоска стены огня
+        const geo = new THREE.BoxGeometry(5.8, 0.35, 1.35);
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#f97316',
+          transparent: true,
+          opacity: 0.42
+        });
+        const wallPreview = new THREE.Mesh(geo, mat);
+        wallPreview.position.set(resolved.targetX, 0.2, resolved.targetZ);
+        wallPreview.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
+        this.aimPreviewGroup.add(wallPreview);
+      } else if (slot === 'ULT') {
+        // Большой массовый круг огненного града
+        const geo = new THREE.RingGeometry(0.4, 5.2, 36);
+        geo.rotateX(-Math.PI / 2);
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#ef4444',
+          transparent: true,
+          opacity: 0.45,
+          side: THREE.DoubleSide
+        });
+        const ultCircle = new THREE.Mesh(geo, mat);
+        ultCircle.position.set(resolved.targetX, 0.09, resolved.targetZ);
+        this.aimPreviewGroup.add(ultCircle);
+      }
+      return;
+    }
+
     if (slot === 'S3') {
-      // Параллелепипед/прямоугольник града стрел (как Иритель)
       const boxWidth = 6.2;
       const boxDepth = 4.2;
       const boxHeight = 0.25;
@@ -226,7 +312,6 @@ export class Player {
       rectMesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
       this.aimPreviewGroup.add(rectMesh);
     } else if (slot === 'ULT') {
-      // Луч прицеливания пронзающей стрелы с толщиной от заряда
       const charge = aimData.chargeRatio ?? 0;
       const beamLen = 18;
       const beamWidth = 0.45 + charge * 0.65;
@@ -245,6 +330,117 @@ export class Player {
         this.mesh.position.z + resolved.dirZ * (beamLen * 0.5 + 0.8)
       );
       this.aimPreviewGroup.add(beamMesh);
+    }
+  }
+
+  _applyBurnToMobsInRadius(mobs, center, radius, duration = 2.0, tickDamage = 8) {
+    if (!Array.isArray(mobs)) return;
+    for (let i = 0; i < mobs.length; i++) {
+      const mob = mobs[i];
+      if (!mob || !mob.mesh) continue;
+      const dist = Math.hypot(mob.mesh.position.x - center.x, mob.mesh.position.z - center.z);
+      if (dist <= radius) {
+        mob.burnTimer = Math.max(mob.burnTimer || 0, duration);
+        mob.burnTickTimer = 0.5;
+        mob.burnDamage = Math.max(mob.burnDamage || 0, tickDamage);
+      }
+    }
+  }
+
+  _spawnFireball(scene, dirX, dirZ, onHit, mobs) {
+    if (!scene) return;
+    const geo = new THREE.SphereGeometry(0.42, 14, 14);
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#fb923c',
+      emissive: '#ea580c',
+      emissiveIntensity: 0.8
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(
+      this.mesh.position.x + dirX * 0.9,
+      0.95,
+      this.mesh.position.z + dirZ * 0.9
+    );
+    scene.add(mesh);
+
+    this.projectiles.push({
+      type: 'fireball',
+      mesh,
+      dirX,
+      dirZ,
+      speed: 16,
+      maxRange: 13,
+      traveled: 0,
+      splashRadius: 1.85,
+      damage: Math.round(this.attackDamage * 0.55),
+      burnDuration: 2.0,
+      burnTickDamage: 7,
+      onHit,
+      mobs
+    });
+  }
+
+  _spawnFireWall(scene, centerX, centerZ, yaw, onHit, mobs) {
+    if (!scene) return;
+    const geo = new THREE.BoxGeometry(5.8, 0.9, 1.35);
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#f97316',
+      emissive: '#dc2626',
+      emissiveIntensity: 0.75,
+      transparent: true,
+      opacity: 0.72
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(centerX, 0.45, centerZ);
+    mesh.rotation.y = yaw;
+    scene.add(mesh);
+
+    this.fireWalls.push({
+      mesh,
+      x: centerX,
+      z: centerZ,
+      yaw,
+      halfWidth: 2.9,
+      halfDepth: 0.95,
+      duration: 2.0,
+      tickTimer: 0,
+      damage: Math.round(this.attackDamage * 0.72),
+      hitIds: new Set(),
+      onHit,
+      mobs
+    });
+  }
+
+  _spawnFireStormUlt(scene, centerX, centerZ, onHit, mobs) {
+    if (!scene) return;
+    const radius = 5.2;
+
+    for (let i = 0; i < 18; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = Math.sqrt(Math.random()) * radius;
+      const fx = centerX + Math.cos(ang) * dist;
+      const fz = centerZ + Math.sin(ang) * dist;
+
+      const geo = new THREE.SphereGeometry(0.38, 10, 10);
+      const mat = new THREE.MeshStandardMaterial({
+        color: '#facc15',
+        emissive: '#ef4444',
+        emissiveIntensity: 0.9
+      });
+      const orb = new THREE.Mesh(geo, mat);
+      orb.position.set(fx, 6.5 + (i % 5) * 0.8, fz);
+      scene.add(orb);
+
+      this.volleyRainEffects.push({
+        mesh: orb,
+        speed: 19,
+        targetY: 0.35
+      });
+    }
+
+    this._spawnSlashRing(scene, { x: centerX, z: centerZ }, radius, 0.35, '#ef4444');
+    if (onHit) {
+      onHit({ x: centerX, z: centerZ }, radius, Math.round(this.attackDamage * 2.6));
     }
   }
 
@@ -391,9 +587,59 @@ export class Player {
       return { used: false, cooldown: this.skillCooldowns[slot] };
     }
 
+    if (this.heroId === 'mage') {
+      if (slot === 'S1') {
+        // S1: Щит-купол для всей команды на 2.5 сек (80% защиты от любого урона)
+        if (squad && squad.members) {
+          Object.keys(squad.members).forEach((id) => {
+            const mate = squad.members[id];
+            if (mate && typeof mate.applyShield === 'function') {
+              mate.applyShield(scene, 2.5, 0.8);
+            }
+          });
+        } else {
+          this.applyShield(scene, 2.5, 0.8);
+        }
+        this.skillCooldowns.S1 = 6.5;
+        return { used: true, cooldown: 6.5 };
+      }
+
+      if (slot === 'S2') {
+        // S2: Фаербол малого радиуса с поджогом на 2 сек
+        const resolved = this._resolveAimTarget(mobs, aimData, 6.5);
+        this.mesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
+        this._spawnFireball(scene, resolved.dirX, resolved.dirZ, onHit, mobs);
+        this.clearAimPreview(scene);
+        this.skillCooldowns.S2 = 4.5;
+        return { used: true, cooldown: 4.5 };
+      }
+
+      if (slot === 'S3') {
+        // S3: Стена огня на 2 сек — урон чуть выше фаербола, поджиг 2 сек + замедление
+        const resolved = this._resolveAimTarget(mobs, aimData, 6.5);
+        const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
+        this.mesh.rotation.y = yaw;
+        this._spawnFireWall(scene, resolved.targetX, resolved.targetZ, yaw, onHit, mobs);
+        this.clearAimPreview(scene);
+        this.skillCooldowns.S3 = 7.0;
+        return { used: true, cooldown: 7.0 };
+      }
+
+      if (slot === 'ULT') {
+        // ULT: Большой массовый огненный град без контроля
+        const resolved = this._resolveAimTarget(mobs, aimData, 7.5);
+        this.mesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
+        this._spawnFireStormUlt(scene, resolved.targetX, resolved.targetZ, onHit, mobs);
+        this.clearAimPreview(scene);
+        this.skillCooldowns.ULT = 11.0;
+        return { used: true, cooldown: 11.0 };
+      }
+
+      return { used: false, cooldown: 0 };
+    }
+
     if (this.heroId === 'archer') {
       if (slot === 'S1') {
-        // S1: Ускорение всей команды на 3 сек в 1.5 раза
         if (squad && squad.members) {
           Object.keys(squad.members).forEach((id) => {
             const mate = squad.members[id];
@@ -410,7 +656,6 @@ export class Player {
       }
 
       if (slot === 'S2') {
-        // S2: Ускорение автоатаки лучника на 5 сек в 2 раза
         this.rapidFireTimer = 5.0;
         this.attackCooldown = this.baseAttackCooldown * 0.5;
         this._spawnSlashRing(scene, this.mesh.position, 1.6, 0.2, '#fde047');
@@ -419,7 +664,6 @@ export class Player {
       }
 
       if (slot === 'S3') {
-        // S3: Град стрел в области прямоугольника
         const resolved = this._resolveAimTarget(mobs, aimData);
         const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
         this.mesh.rotation.y = yaw;
@@ -430,7 +674,6 @@ export class Player {
       }
 
       if (slot === 'ULT') {
-        // ULT: Пронзающая стрела с зажатием
         const resolved = this._resolveAimTarget(mobs, aimData);
         const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
         this.mesh.rotation.y = yaw;
@@ -612,6 +855,50 @@ export class Player {
     this.keyInput.z = len > 0 ? z / len : 0;
   }
 
+  _updateFireWalls(dt, scene) {
+    for (let i = this.fireWalls.length - 1; i >= 0; i--) {
+      const fw = this.fireWalls[i];
+      fw.duration -= dt;
+
+      if (Array.isArray(fw.mobs)) {
+        const cosY = Math.cos(-fw.yaw);
+        const sinY = Math.sin(-fw.yaw);
+
+        for (let m = 0; m < fw.mobs.length; m++) {
+          const mob = fw.mobs[m];
+          if (!mob || !mob.mesh) continue;
+          const relX = mob.mesh.position.x - fw.x;
+          const relZ = mob.mesh.position.z - fw.z;
+          const localX = relX * cosY - relZ * sinY;
+          const localZ = relX * sinY + relZ * cosY;
+
+          if (Math.abs(localX) <= fw.halfWidth + 0.45 && Math.abs(localZ) <= fw.halfDepth + 0.45) {
+            if (!mob.baseSpeed) mob.baseSpeed = mob.speed;
+            mob.speed = mob.baseSpeed * 0.45;
+            mob.slowTimer = Math.max(mob.slowTimer || 0, 1.2);
+            mob.burnTimer = Math.max(mob.burnTimer || 0, 2.0);
+            mob.burnTickTimer = mob.burnTickTimer || 0.5;
+            mob.burnDamage = Math.max(mob.burnDamage || 0, 7);
+
+            if (!fw.hitIds.has(mob)) {
+              fw.hitIds.add(mob);
+              if (fw.onHit) {
+                fw.onHit(mob.mesh.position, 0.45, fw.damage);
+              }
+            }
+          }
+        }
+      }
+
+      if (fw.duration <= 0) {
+        if (scene) scene.remove(fw.mesh);
+        fw.mesh.geometry.dispose();
+        fw.mesh.material.dispose();
+        this.fireWalls.splice(i, 1);
+      }
+    }
+  }
+
   _updateVolleyRain(dt, scene) {
     for (let i = this.volleyRainEffects.length - 1; i >= 0; i--) {
       const v = this.volleyRainEffects[i];
@@ -725,11 +1012,28 @@ export class Player {
         Math.abs(p.mesh.position.z) > ARENA_SIZE.depth / 2;
 
       if (hitMob || p.traveled >= p.maxRange || outOfBounds) {
-        if (hitMob && p.onHit) {
-          p.onHit(p.mesh.position, p.splashRadius, p.damage);
+        if (hitMob) {
+          if (p.onHit) {
+            p.onHit(p.mesh.position, p.splashRadius, p.damage);
+          }
+          if (p.type === 'fireball') {
+            this._applyBurnToMobsInRadius(
+              mobs,
+              p.mesh.position,
+              p.splashRadius + 0.4,
+              p.burnDuration,
+              p.burnTickDamage
+            );
+          }
         }
-        if (p.type === 'orb' && hitMob && scene) {
-          this._spawnSlashRing(scene, p.mesh.position, p.splashRadius, 0.22);
+        if ((p.type === 'orb' || p.type === 'fireball') && hitMob && scene) {
+          this._spawnSlashRing(
+            scene,
+            p.mesh.position,
+            p.splashRadius,
+            0.22,
+            p.type === 'fireball' ? '#fb923c' : this.attackColor
+          );
         }
         if (scene) {
           scene.remove(p.mesh);
@@ -743,6 +1047,15 @@ export class Player {
 
   clearProjectiles(scene) {
     this.clearAimPreview(scene);
+
+    if (this.shieldDomeMesh) {
+      if (scene) scene.remove(this.shieldDomeMesh);
+      this.shieldDomeMesh.geometry.dispose();
+      this.shieldDomeMesh.material.dispose();
+      this.shieldDomeMesh = null;
+    }
+    this.shieldTimer = 0;
+    this.damageReduction = 0;
 
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
@@ -767,6 +1080,14 @@ export class Player {
       v.mesh.material.dispose();
     }
     this.volleyRainEffects.length = 0;
+
+    for (let i = this.fireWalls.length - 1; i >= 0; i--) {
+      const fw = this.fireWalls[i];
+      if (scene) scene.remove(fw.mesh);
+      fw.mesh.geometry.dispose();
+      fw.mesh.material.dispose();
+    }
+    this.fireWalls.length = 0;
   }
 
   update(dt, scene, mobs = []) {
@@ -775,6 +1096,8 @@ export class Player {
         this.skillCooldowns[key] = Math.max(0, this.skillCooldowns[key] - dt);
       }
     });
+
+    this._updateShieldDome(dt, scene);
 
     if (this.hasteTimer > 0) {
       this.hasteTimer = Math.max(0, this.hasteTimer - dt);
@@ -795,6 +1118,7 @@ export class Player {
     this.updateProjectiles(dt, scene, mobs);
     this._updateWaves(dt, scene);
     this._updateVolleyRain(dt, scene);
+    this._updateFireWalls(dt, scene);
 
     if (this.slashEffect && this.slashTimer > 0) {
       this.slashTimer -= dt;
