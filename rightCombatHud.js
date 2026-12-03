@@ -5,6 +5,9 @@ export class RightCombatHUD {
     this.attackButton = options.attackButton;
     this.onSwitchHero = options.onSwitchHero ?? null;
     this.onSkill = options.onSkill ?? null;
+    this.onSkillStart = options.onSkillStart ?? null;
+    this.onSkillMove = options.onSkillMove ?? null;
+    this.onSkillRelease = options.onSkillRelease ?? null;
 
     this.skillCooldowns = [0, 0, 0, 0];
     this.skillMaxCooldowns = [3.0, 4.0, 5.0, 8.0];
@@ -12,7 +15,11 @@ export class RightCombatHUD {
     this.heroButtons = {};
     this.order = ['warrior', 'archer', 'mage'];
 
+    this.activeHold = null;
+
     this._createDom();
+    this._createAimJoystickDom();
+    this._bindGlobalHoldEvents();
   }
 
   _createDom() {
@@ -31,7 +38,6 @@ export class RightCombatHUD {
       webkitUserSelect: 'none'
     });
 
-    // Кнопку атаки ставим в правый нижний угол контейнера
     if (this.attackButton?.btn) {
       Object.assign(this.attackButton.btn.style, {
         position: 'absolute',
@@ -44,7 +50,6 @@ export class RightCombatHUD {
       this.container.appendChild(this.attackButton.btn);
     }
 
-    // 4 кнопки скиллов/ульты полукругом вокруг кнопки атаки (центр атаки: right 63, bottom 63)
     const skillConfigs = [
       { label: 'S1', angleDeg: 185, radius: 92, size: 46 },
       { label: 'S2', angleDeg: 155, radius: 96, size: 46 },
@@ -52,8 +57,8 @@ export class RightCombatHUD {
       { label: 'ULT', angleDeg: 95, radius: 92, size: 52 }
     ];
 
-    const centerX = 260 - 63; // от левого края контейнера (260px)
-    const centerY = 220 - 63; // от верхнего края контейнера (220px)
+    const centerX = 260 - 63;
+    const centerY = 220 - 63;
 
     skillConfigs.forEach((cfg, idx) => {
       const rad = (cfg.angleDeg * Math.PI) / 180;
@@ -81,27 +86,61 @@ export class RightCombatHUD {
         pointerEvents: 'auto',
         touchAction: 'none',
         cursor: 'pointer',
-        boxShadow: '0 4px 12px rgba(0, 0, 0, 0.4)'
+        boxShadow: '0 4px 12px rgba(0, 0, 0, 0.4)',
+        transition: 'transform 0.08s ease'
       });
 
       const handleSkillPress = (e) => {
-        if (e.type === 'pointerdown' || e.type === 'touchstart') {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+        e.preventDefault();
+        e.stopPropagation();
 
-        // Визуальный отклик нажатия, чтобы сразу видеть, что клик дошёл до кнопки
+        if (this.skillCooldowns[idx] > 0) return;
+
+        try {
+          if (typeof btn.setPointerCapture === 'function' && e.pointerId !== undefined) {
+            btn.setPointerCapture(e.pointerId);
+          }
+        } catch (_) {}
+
         btn.style.transform = 'scale(0.88)';
         setTimeout(() => {
-          if (btn) btn.style.transform = 'scale(1)';
+          if (btn && (!this.activeHold || this.activeHold.idx !== idx)) {
+            btn.style.transform = 'scale(1)';
+          }
         }, 90);
 
-        if (this.skillCooldowns[idx] > 0) {
+        const supportsAimHold = idx === 2 || idx === 3;
+        if (supportsAimHold && this.onSkillStart) {
+          const rect = btn.getBoundingClientRect();
+          const originX = rect.left + rect.width / 2;
+          const originY = rect.top + rect.height / 2;
+
+          this.activeHold = {
+            idx,
+            slotName,
+            btn,
+            pointerId: e.pointerId,
+            originX,
+            originY,
+            dx: 0,
+            dy: 0,
+            hasDragged: false,
+            chargeTime: 0
+          };
+
+          console.log('[HUD Aim Hold Start]', { idx, slotName, originX, originY });
+          this._showAimJoystick(originX, originY, idx === 3);
+          this.onSkillStart(idx, slotName);
           return;
         }
 
         if (this.onSkill) {
-          const usedCd = this.onSkill(idx, slotName);
+          const usedCd = this.onSkill(idx, slotName, {
+            aimX: 0,
+            aimZ: 0,
+            hasAim: false,
+            chargeRatio: 0
+          });
           if (typeof usedCd === 'number' && usedCd > 0) {
             this.skillCooldowns[idx] = usedCd;
             this.skillMaxCooldowns[idx] = usedCd;
@@ -109,14 +148,13 @@ export class RightCombatHUD {
         }
       };
 
-      btn.addEventListener('pointerdown', handleSkillPress);
 
+      btn.addEventListener('pointerdown', handleSkillPress);
 
       this.skillButtons.push(btn);
       this.container.appendChild(btn);
     });
 
-    // 3 кнопки переключения героев отряда рядом (левее блока атаки)
     const squadRow = document.createElement('div');
     Object.assign(squadRow.style, {
       position: 'fixed',
@@ -155,6 +193,7 @@ export class RightCombatHUD {
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        this.cancelHold();
         if (this.onSwitchHero) this.onSwitchHero(heroId);
       });
 
@@ -167,9 +206,184 @@ export class RightCombatHUD {
     document.body.appendChild(this.squadRow);
   }
 
+  _createAimJoystickDom() {
+    this.aimPad = document.createElement('div');
+    this.aimPad.id = 'skill-aim-joystick';
+    Object.assign(this.aimPad.style, {
+      position: 'fixed',
+      width: '128px',
+      height: '128px',
+      marginLeft: '-64px',
+      marginTop: '-64px',
+      borderRadius: '50%',
+      border: '2px dashed rgba(250, 204, 21, 0.85)',
+      background: 'rgba(15, 23, 42, 0.45)',
+      pointerEvents: 'none',
+      zIndex: '1200',
+      display: 'none',
+      transform: 'translate3d(0, 0, 0)'
+    });
 
+    this.aimKnob = document.createElement('div');
+    Object.assign(this.aimKnob.style, {
+      position: 'absolute',
+      left: '50%',
+      top: '50%',
+      width: '36px',
+      height: '36px',
+      marginLeft: '-18px',
+      marginTop: '-18px',
+      borderRadius: '50%',
+      background: 'radial-gradient(circle at 35% 30%, #fde047, #f59e0b)',
+      boxShadow: '0 2px 10px rgba(0,0,0,0.5)',
+      transform: 'translate3d(0, 0, 0)'
+    });
+
+    this.aimChargeBarWrap = document.createElement('div');
+    Object.assign(this.aimChargeBarWrap.style, {
+      position: 'absolute',
+      left: '14px',
+      right: '14px',
+      bottom: '-18px',
+      height: '7px',
+      borderRadius: '999px',
+      background: 'rgba(15, 23, 42, 0.85)',
+      border: '1px solid rgba(250, 204, 21, 0.6)',
+      overflow: 'hidden',
+      display: 'none'
+    });
+
+    this.aimChargeBarFill = document.createElement('div');
+    Object.assign(this.aimChargeBarFill.style, {
+      width: '0%',
+      height: '100%',
+      background: 'linear-gradient(90deg, #4ade80, #facc15, #ef4444)',
+      transition: 'width 0.04s linear'
+    });
+
+    this.aimChargeBarWrap.appendChild(this.aimChargeBarFill);
+    this.aimPad.appendChild(this.aimKnob);
+    this.aimPad.appendChild(this.aimChargeBarWrap);
+    document.body.appendChild(this.aimPad);
+  }
+
+  _showAimJoystick(x, y, showChargeBar) {
+    if (!this.aimPad) return;
+    this.aimPad.style.left = `${Math.round(x)}px`;
+    this.aimPad.style.top = `${Math.round(y)}px`;
+    this.aimPad.style.display = 'block';
+    if (this.aimKnob) {
+      this.aimKnob.style.transform = 'translate3d(0px, 0px, 0)';
+    }
+    if (this.aimChargeBarWrap) {
+      this.aimChargeBarWrap.style.display = showChargeBar ? 'block' : 'none';
+    }
+    if (this.aimChargeBarFill) {
+      this.aimChargeBarFill.style.width = '0%';
+    }
+  }
+
+  _hideAimJoystick() {
+    if (this.aimPad) {
+      this.aimPad.style.display = 'none';
+    }
+  }
+
+  _bindGlobalHoldEvents() {
+    const maxRadius = 46;
+
+    window.addEventListener('pointermove', (e) => {
+      if (!this.activeHold) return;
+      if (this.activeHold.pointerId !== undefined && e.pointerId !== this.activeHold.pointerId) return;
+
+      const rawDx = e.clientX - this.activeHold.originX;
+      const rawDy = e.clientY - this.activeHold.originY;
+      const dist = Math.hypot(rawDx, rawDy);
+
+      if (dist > 12) {
+        this.activeHold.hasDragged = true;
+      }
+
+      const clampedDist = Math.min(dist, maxRadius);
+      const angle = Math.atan2(rawDy, rawDx);
+      const knobX = dist > 0.001 ? Math.cos(angle) * clampedDist : 0;
+      const knobY = dist > 0.001 ? Math.sin(angle) * clampedDist : 0;
+
+      this.activeHold.dx = knobX / maxRadius;
+      this.activeHold.dy = knobY / maxRadius;
+
+      if (this.aimKnob) {
+        this.aimKnob.style.transform = `translate3d(${knobX.toFixed(1)}px, ${knobY.toFixed(1)}px, 0)`;
+      }
+
+      if (this.onSkillMove) {
+        this.onSkillMove(this.activeHold.idx, this.activeHold.slotName, {
+          aimX: this.activeHold.dx,
+          aimZ: this.activeHold.dy,
+          hasAim: this.activeHold.hasDragged,
+          chargeRatio: Math.min(1, this.activeHold.chargeTime / 1.2)
+        });
+      }
+    });
+
+    const finishHold = (e) => {
+      if (!this.activeHold) return;
+      if (e && this.activeHold.pointerId !== undefined && e.pointerId !== this.activeHold.pointerId) return;
+
+      const hold = this.activeHold;
+      this.activeHold = null;
+      this._hideAimJoystick();
+      if (hold.btn) hold.btn.style.transform = 'scale(1)';
+
+      const payload = {
+        aimX: hold.dx,
+        aimZ: hold.dy,
+        hasAim: hold.hasDragged,
+        chargeRatio: Math.min(1, hold.chargeTime / 1.2)
+      };
+
+      let usedCd = 0;
+      if (this.onSkillRelease) {
+        usedCd = this.onSkillRelease(hold.idx, hold.slotName, payload);
+      } else if (this.onSkill) {
+        usedCd = this.onSkill(hold.idx, hold.slotName, payload);
+      }
+
+      if (typeof usedCd === 'number' && usedCd > 0) {
+        this.skillCooldowns[hold.idx] = usedCd;
+        this.skillMaxCooldowns[hold.idx] = usedCd;
+      }
+    };
+
+    window.addEventListener('pointerup', finishHold);
+    window.addEventListener('pointercancel', finishHold);
+  }
+
+  cancelHold() {
+    if (!this.activeHold) return;
+    const hold = this.activeHold;
+    this.activeHold = null;
+    this._hideAimJoystick();
+    if (hold.btn) hold.btn.style.transform = 'scale(1)';
+  }
 
   update(dt, squad, activeHeroId) {
+    if (this.activeHold) {
+      this.activeHold.chargeTime += dt;
+      const chargeRatio = Math.min(1, this.activeHold.chargeTime / 1.2);
+      if (this.activeHold.idx === 3 && this.aimChargeBarFill) {
+        this.aimChargeBarFill.style.width = `${Math.round(chargeRatio * 100)}%`;
+      }
+      if (this.onSkillMove) {
+        this.onSkillMove(this.activeHold.idx, this.activeHold.slotName, {
+          aimX: this.activeHold.dx,
+          aimZ: this.activeHold.dy,
+          hasAim: this.activeHold.hasDragged,
+          chargeRatio
+        });
+      }
+    }
+
     for (let i = 0; i < this.skillCooldowns.length; i++) {
       if (this.skillCooldowns[i] > 0) {
         this.skillCooldowns[i] = Math.max(0, this.skillCooldowns[i] - dt);
@@ -210,6 +424,7 @@ export class RightCombatHUD {
   }
 
   hide() {
+    this.cancelHold();
     this.container.style.display = 'none';
     this.squadRow.style.display = 'none';
   }

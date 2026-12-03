@@ -173,20 +173,32 @@ const rightHud = new RightCombatHUD({
     if (!pauseManager.isGameplayActive) return;
     squad.setActiveHero(heroId);
   },
-  onSkill: (skillIndex, slotName) => {
+  onSkillStart: (skillIndex, slotName) => {
+    if (!pauseManager.isGameplayActive) return;
+    const leader = squad.getLeader();
+    if (!leader || leader.isDowned) return;
     const resolvedSlot = slotName || (skillIndex === 3 ? 'ULT' : `S${skillIndex + 1}`);
-    console.log('[HUD Skill Click]', {
-      resolvedSlot,
-      isGameplayActive: pauseManager.isGameplayActive,
-      leader: squad.getLeader()?.heroId,
-      hasUseSkill: typeof squad.getLeader()?.useSkill
+    leader.beginAimSkill?.(resolvedSlot, scene, mobs, {
+      aimX: 0,
+      aimZ: 0,
+      hasAim: false,
+      chargeRatio: 0
     });
-
+  },
+  onSkillMove: (skillIndex, slotName, aimData) => {
+    if (!pauseManager.isGameplayActive) return;
+    const leader = squad.getLeader();
+    if (!leader || leader.isDowned) return;
+    const resolvedSlot = slotName || (skillIndex === 3 ? 'ULT' : `S${skillIndex + 1}`);
+    leader.updateAimSkill?.(resolvedSlot, scene, mobs, aimData);
+  },
+  onSkillRelease: (skillIndex, slotName, aimData) => {
     if (!pauseManager.isGameplayActive) return 0;
     const leader = squad.getLeader();
     if (!leader || leader.isDowned) return 0;
     if (typeof leader.useSkill !== 'function') return 0;
 
+    const resolvedSlot = slotName || (skillIndex === 3 ? 'ULT' : `S${skillIndex + 1}`);
     const result = leader.useSkill(
       resolvedSlot,
       scene,
@@ -194,14 +206,42 @@ const rightHud = new RightCombatHUD({
       (center, radius, damage) => {
         applyDamageToMobs(center, radius, damage);
       },
-      squad
+      squad,
+      aimData
     );
 
-    console.log('[HUD Skill Result]', result);
+    if (result?.used && leader.heroId === 'archer' && resolvedSlot === 'S2') {
+      attackButton.cooldown = leader.attackCooldown;
+    }
+
+    return result?.used ? result.cooldown : 0;
+  },
+  onSkill: (skillIndex, slotName, aimData) => {
+    if (!pauseManager.isGameplayActive) return 0;
+    const leader = squad.getLeader();
+    if (!leader || leader.isDowned) return 0;
+    if (typeof leader.useSkill !== 'function') return 0;
+
+    const resolvedSlot = slotName || (skillIndex === 3 ? 'ULT' : `S${skillIndex + 1}`);
+    const result = leader.useSkill(
+      resolvedSlot,
+      scene,
+      mobs,
+      (center, radius, damage) => {
+        applyDamageToMobs(center, radius, damage);
+      },
+      squad,
+      aimData
+    );
+
+    if (result?.used && leader.heroId === 'archer' && resolvedSlot === 'S2') {
+      attackButton.cooldown = leader.attackCooldown;
+    }
+
     return result?.used ? result.cooldown : 0;
   }
-
 });
+
 rightHud.hide();
 
 function triggerHeroAttack() {
@@ -284,6 +324,7 @@ function animate(now) {
   const leader = squad.getLeader();
 
   if (pauseManager.isGameplayActive && leader) {
+    attackButton.cooldown = leader.attackCooldown ?? attackButton.cooldown;
     attackButton.update(dt);
     rightHud.update(dt, squad, squad.activeHeroId);
 
@@ -376,6 +417,7 @@ function animate(now) {
     }
   }
 }
+
 
 window.__setLoaderProgress?.(85, 'Подготовка арены...');
 renderer.render(scene, camera);

@@ -7,14 +7,21 @@ export class Player {
     this.heroId = config.id;
     this.heroName = config.name;
 
+    this.baseSpeed = config.speed;
     this.speed = config.speed;
     this.radius = 0.6;
     this.maxHp = config.maxHp;
     this.hp = this.maxHp;
 
+    this.baseAttackCooldown = config.attackCooldown ?? 0.55;
+    this.attackCooldown = this.baseAttackCooldown;
     this.attackRadius = config.attackRadius;
     this.attackDamage = config.attackDamage;
     this.attackColor = config.color;
+
+    this.hasteTimer = 0;
+    this.hasteMult = 1;
+    this.rapidFireTimer = 0;
 
     this.moveInput = { x: 0, z: 0 };
     this.joystickInput = { x: 0, z: 0, active: false };
@@ -24,6 +31,10 @@ export class Player {
     this.slashTimer = 0;
     this.projectiles = [];
     this.waveEffects = [];
+    this.volleyRainEffects = [];
+
+    this.aimPreviewGroup = null;
+    this.aimingSlot = null;
 
     this.dashTimer = 0;
     this.dashDir = { x: 0, z: 0 };
@@ -61,6 +72,16 @@ export class Player {
     scene.add(this.mesh);
 
     this.initControls();
+  }
+
+  applyHaste(duration = 3.0, mult = 1.5) {
+    this.hasteTimer = Math.max(this.hasteTimer, duration);
+    this.hasteMult = Math.max(this.hasteMult, mult);
+  }
+
+  getEffectiveSpeed() {
+    const mult = this.hasteTimer > 0 ? this.hasteMult : 1;
+    return this.baseSpeed * mult;
   }
 
   setJoystickInput(x, z, force = 0) {
@@ -101,6 +122,201 @@ export class Player {
       x: THREE.MathUtils.clamp(x, -limitX, limitX),
       z: THREE.MathUtils.clamp(z, -limitZ, limitZ)
     };
+  }
+
+  _resolveAimTarget(mobs, aimData = {}) {
+    const { aimX = 0, aimZ = 0, hasAim = false } = aimData;
+
+    if (hasAim) {
+      const len = Math.hypot(aimX, aimZ);
+      const nx = len > 0.001 ? aimX / len : 0;
+      const nz = len > 0.001 ? aimZ / len : 1;
+      const dist = 6.5;
+      const clamped = this._clampToArena(
+        this.mesh.position.x + nx * dist,
+        this.mesh.position.z + nz * dist
+      );
+      return {
+        dirX: nx,
+        dirZ: nz,
+        targetX: clamped.x,
+        targetZ: clamped.z
+      };
+    }
+
+    const nearestMob = this._findNearestMob(mobs, 11);
+    if (nearestMob) {
+      const dx = nearestMob.mesh.position.x - this.mesh.position.x;
+      const dz = nearestMob.mesh.position.z - this.mesh.position.z;
+      const len = Math.hypot(dx, dz) || 1;
+      return {
+        dirX: dx / len,
+        dirZ: dz / len,
+        targetX: nearestMob.mesh.position.x,
+        targetZ: nearestMob.mesh.position.z
+      };
+    }
+
+    const fwd = this._getForwardVector();
+    const clamped = this._clampToArena(
+      this.mesh.position.x + fwd.x * 6.5,
+      this.mesh.position.z + fwd.z * 6.5
+    );
+    return {
+      dirX: fwd.x,
+      dirZ: fwd.z,
+      targetX: clamped.x,
+      targetZ: clamped.z
+    };
+  }
+
+  clearAimPreview(scene) {
+    this.aimingSlot = null;
+    if (this.aimPreviewGroup) {
+      if (scene) scene.remove(this.aimPreviewGroup);
+      this.aimPreviewGroup.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) obj.material.dispose();
+      });
+      this.aimPreviewGroup = null;
+    }
+  }
+
+  beginAimSkill(slot, scene, mobs = [], aimData = {}) {
+    if (this.heroId !== 'archer') return;
+    if (slot !== 'S3' && slot !== 'ULT') return;
+    if ((this.skillCooldowns[slot] || 0) > 0) return;
+
+    this.clearAimPreview(scene);
+    this.aimingSlot = slot;
+    this.updateAimSkill(slot, scene, mobs, aimData);
+  }
+
+  updateAimSkill(slot, scene, mobs = [], aimData = {}) {
+    if (this.heroId !== 'archer') return;
+    if (this.aimingSlot !== slot || !scene) return;
+
+    const resolved = this._resolveAimTarget(mobs, aimData);
+    this.mesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
+
+    if (!this.aimPreviewGroup) {
+      this.aimPreviewGroup = new THREE.Group();
+      scene.add(this.aimPreviewGroup);
+    }
+
+    while (this.aimPreviewGroup.children.length > 0) {
+      const child = this.aimPreviewGroup.children.pop();
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) child.material.dispose();
+    }
+
+    if (slot === 'S3') {
+      // Параллелепипед/прямоугольник града стрел (как Иритель)
+      const boxWidth = 6.2;
+      const boxDepth = 4.2;
+      const boxHeight = 0.25;
+      const geo = new THREE.BoxGeometry(boxWidth, boxHeight, boxDepth);
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#4ade80',
+        transparent: true,
+        opacity: 0.35
+      });
+      const rectMesh = new THREE.Mesh(geo, mat);
+      rectMesh.position.set(resolved.targetX, boxHeight * 0.5 + 0.04, resolved.targetZ);
+      rectMesh.rotation.y = Math.atan2(resolved.dirX, resolved.dirZ);
+      this.aimPreviewGroup.add(rectMesh);
+    } else if (slot === 'ULT') {
+      // Луч прицеливания пронзающей стрелы с толщиной от заряда
+      const charge = aimData.chargeRatio ?? 0;
+      const beamLen = 18;
+      const beamWidth = 0.45 + charge * 0.65;
+      const geo = new THREE.BoxGeometry(beamWidth, 0.14, beamLen);
+      const mat = new THREE.MeshBasicMaterial({
+        color: charge > 0.75 ? '#facc15' : '#fde047',
+        transparent: true,
+        opacity: 0.45 + charge * 0.35
+      });
+      const beamMesh = new THREE.Mesh(geo, mat);
+      const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
+      beamMesh.rotation.y = yaw;
+      beamMesh.position.set(
+        this.mesh.position.x + resolved.dirX * (beamLen * 0.5 + 0.8),
+        0.1,
+        this.mesh.position.z + resolved.dirZ * (beamLen * 0.5 + 0.8)
+      );
+      this.aimPreviewGroup.add(beamMesh);
+    }
+  }
+
+  _spawnArrowVolleyBox(scene, centerX, centerZ, yaw, onHit) {
+    if (!scene) return;
+    const halfW = 3.1;
+    const halfD = 2.1;
+
+    for (let i = 0; i < 12; i++) {
+      const localX = (Math.random() * 2 - 1) * halfW;
+      const localZ = (Math.random() * 2 - 1) * halfD;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const wx = centerX + localX * cosY + localZ * sinY;
+      const wz = centerZ - localX * sinY + localZ * cosY;
+
+      const geo = new THREE.ConeGeometry(0.14, 0.9, 6);
+      geo.rotateX(Math.PI);
+      const mat = new THREE.MeshStandardMaterial({
+        color: '#4ade80',
+        emissive: '#22c55e',
+        emissiveIntensity: 0.5
+      });
+      const arrow = new THREE.Mesh(geo, mat);
+      arrow.position.set(wx, 5.5 + (i % 4) * 0.7, wz);
+      scene.add(arrow);
+
+      this.volleyRainEffects.push({
+        mesh: arrow,
+        speed: 18,
+        targetY: 0.3
+      });
+    }
+
+    if (onHit) {
+      onHit({ x: centerX, z: centerZ }, 3.8, Math.round(this.attackDamage * 1.85));
+    }
+  }
+
+  _spawnPiercingArrow(scene, dirX, dirZ, chargeRatio, onHit, mobs) {
+    if (!scene) return;
+    const geo = new THREE.ConeGeometry(0.26 + chargeRatio * 0.14, 1.5, 8);
+    geo.rotateX(Math.PI / 2);
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#fde047',
+      emissive: '#f59e0b',
+      emissiveIntensity: 0.85
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(
+      this.mesh.position.x + dirX * 1.0,
+      0.95,
+      this.mesh.position.z + dirZ * 1.0
+    );
+    mesh.rotation.y = Math.atan2(dirX, dirZ);
+    scene.add(mesh);
+
+    const dmgMult = 2.2 + chargeRatio * 1.6;
+    this.projectiles.push({
+      type: 'pierce',
+      mesh,
+      dirX,
+      dirZ,
+      speed: 28,
+      maxRange: 20,
+      traveled: 0,
+      splashRadius: 1.15 + chargeRatio * 0.45,
+      damage: Math.round(this.attackDamage * dmgMult),
+      hitMobs: new Set(),
+      onHit,
+      mobs
+    });
   }
 
   _spawnSlashRing(scene, pos, radius, duration = 0.18, color = this.attackColor) {
@@ -169,15 +385,74 @@ export class Player {
     }
   }
 
-  // Возвращает { used: boolean, cooldown: number }
-  useSkill(slot, scene, mobs = [], onHit = null, squad = null) {
-    if (this.heroId !== 'warrior') return { used: false, cooldown: 0 };
+  useSkill(slot, scene, mobs = [], onHit = null, squad = null, aimData = {}) {
     if ((this.skillCooldowns[slot] || 0) > 0) {
+      this.clearAimPreview(scene);
       return { used: false, cooldown: this.skillCooldowns[slot] };
     }
 
+    if (this.heroId === 'archer') {
+      if (slot === 'S1') {
+        // S1: Ускорение всей команды на 3 сек в 1.5 раза
+        if (squad && squad.members) {
+          Object.keys(squad.members).forEach((id) => {
+            const mate = squad.members[id];
+            if (mate && typeof mate.applyHaste === 'function') {
+              mate.applyHaste(3.0, 1.5);
+            }
+          });
+        } else {
+          this.applyHaste(3.0, 1.5);
+        }
+        this._spawnSlashRing(scene, this.mesh.position, 2.2, 0.25, '#4ade80');
+        this.skillCooldowns.S1 = 5.0;
+        return { used: true, cooldown: 5.0 };
+      }
+
+      if (slot === 'S2') {
+        // S2: Ускорение автоатаки лучника на 5 сек в 2 раза
+        this.rapidFireTimer = 5.0;
+        this.attackCooldown = this.baseAttackCooldown * 0.5;
+        this._spawnSlashRing(scene, this.mesh.position, 1.6, 0.2, '#fde047');
+        this.skillCooldowns.S2 = 7.0;
+        return { used: true, cooldown: 7.0 };
+      }
+
+      if (slot === 'S3') {
+        // S3: Град стрел в области прямоугольника
+        const resolved = this._resolveAimTarget(mobs, aimData);
+        const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
+        this.mesh.rotation.y = yaw;
+        this._spawnArrowVolleyBox(scene, resolved.targetX, resolved.targetZ, yaw, onHit);
+        this.clearAimPreview(scene);
+        this.skillCooldowns.S3 = 6.5;
+        return { used: true, cooldown: 6.5 };
+      }
+
+      if (slot === 'ULT') {
+        // ULT: Пронзающая стрела с зажатием
+        const resolved = this._resolveAimTarget(mobs, aimData);
+        const yaw = Math.atan2(resolved.dirX, resolved.dirZ);
+        this.mesh.rotation.y = yaw;
+        this._spawnPiercingArrow(
+          scene,
+          resolved.dirX,
+          resolved.dirZ,
+          aimData.chargeRatio ?? 0,
+          onHit,
+          mobs
+        );
+        this.clearAimPreview(scene);
+        this.skillCooldowns.ULT = 10.0;
+        return { used: true, cooldown: 10.0 };
+      }
+
+      return { used: false, cooldown: 0 };
+    }
+
+    if (this.heroId !== 'warrior') return { used: false, cooldown: 0 };
+
     if (slot === 'S1') {
-      // S1: Рывок отряда в любую сторону
       const hasMove = Math.hypot(this.moveInput.x, this.moveInput.z) > 0.1;
       const fwd = this._getForwardVector();
       const dirX = hasMove ? this.moveInput.x : fwd.x;
@@ -189,7 +464,6 @@ export class Player {
       this.mesh.rotation.y = Math.atan2(this.dashDir.x, this.dashDir.z);
       this._spawnSlashRing(scene, this.mesh.position, 1.35, 0.2, '#38bdf8');
 
-      // Подтягиваем остальных героев отряда за рывком воина
       if (squad && squad.members) {
         Object.keys(squad.members).forEach((id) => {
           if (id === 'warrior') return;
@@ -209,7 +483,6 @@ export class Player {
     }
 
     if (slot === 'S2') {
-      // S2: Круговой удар вокруг воина
       const radius = Math.max(2.8, this.attackRadius * 1.45);
       const dmg = Math.round(this.attackDamage * 1.5);
       this._spawnSlashRing(scene, this.mesh.position, radius, 0.25, '#60a5fa');
@@ -221,7 +494,6 @@ export class Player {
     }
 
     if (slot === 'S3') {
-      // S3: Ударная волна впереди себя с замедлением
       const nearestMob = this._findNearestMob(mobs, 9);
       const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
       this._spawnForwardWave(scene, dir, onHit, mobs);
@@ -230,7 +502,6 @@ export class Player {
     }
 
     if (slot === 'ULT') {
-      // ULT: Круговой стан на 2 секунды
       const radius = Math.max(4.4, this.attackRadius * 2.2);
       const dmg = Math.round(this.attackDamage * 2.0);
       this._spawnSlashRing(scene, this.mesh.position, radius, 0.4, '#facc15');
@@ -272,12 +543,14 @@ export class Player {
     mesh.rotation.y = yaw;
     scene.add(mesh);
 
+    const speedMult = isArrow && this.rapidFireTimer > 0 ? 1.35 : 1;
+
     this.projectiles.push({
       type,
       mesh,
       dirX: dir.x,
       dirZ: dir.z,
-      speed: isArrow ? 20 : 13.5,
+      speed: (isArrow ? 20 : 13.5) * speedMult,
       maxRange: Math.max(5.5, this.attackRadius * 2.1),
       traveled: 0,
       splashRadius: isArrow ? 0.65 : 1.85,
@@ -301,7 +574,6 @@ export class Player {
       return;
     }
 
-    // Воин: одиночная автоатака по одному ближайшему мобу в радиусе удара
     this._spawnSlashRing(scene, this.mesh.position, this.attackRadius * 0.85, 0.16);
     const singleTarget = this._findNearestMob(mobs, this.attackRadius + 0.6);
     if (singleTarget && onHit) {
@@ -338,6 +610,19 @@ export class Player {
     const len = Math.hypot(x, z);
     this.keyInput.x = len > 0 ? x / len : 0;
     this.keyInput.z = len > 0 ? z / len : 0;
+  }
+
+  _updateVolleyRain(dt, scene) {
+    for (let i = this.volleyRainEffects.length - 1; i >= 0; i--) {
+      const v = this.volleyRainEffects[i];
+      v.mesh.position.y -= v.speed * dt;
+      if (v.mesh.position.y <= v.targetY) {
+        if (scene) scene.remove(v.mesh);
+        v.mesh.geometry.dispose();
+        v.mesh.material.dispose();
+        this.volleyRainEffects.splice(i, 1);
+      }
+    }
   }
 
   _updateWaves(dt, scene) {
@@ -389,6 +674,37 @@ export class Player {
       p.mesh.position.z += p.dirZ * step;
       p.traveled += step;
 
+      if (p.type === 'pierce') {
+        if (Array.isArray(mobs)) {
+          for (let m = 0; m < mobs.length; m++) {
+            const mob = mobs[m];
+            if (!mob || !mob.mesh || p.hitMobs.has(mob)) continue;
+            const dist = Math.hypot(
+              mob.mesh.position.x - p.mesh.position.x,
+              mob.mesh.position.z - p.mesh.position.z
+            );
+            if (dist <= p.splashRadius + 0.55) {
+              p.hitMobs.add(mob);
+              if (p.onHit) {
+                p.onHit(mob.mesh.position, 0.45, p.damage);
+              }
+            }
+          }
+        }
+
+        const outOfBounds =
+          Math.abs(p.mesh.position.x) > ARENA_SIZE.width / 2 ||
+          Math.abs(p.mesh.position.z) > ARENA_SIZE.depth / 2;
+
+        if (p.traveled >= p.maxRange || outOfBounds) {
+          if (scene) scene.remove(p.mesh);
+          p.mesh.geometry.dispose();
+          p.mesh.material.dispose();
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
       let hitMob = false;
       if (Array.isArray(mobs)) {
         for (let m = 0; m < mobs.length; m++) {
@@ -426,6 +742,8 @@ export class Player {
   }
 
   clearProjectiles(scene) {
+    this.clearAimPreview(scene);
+
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       if (scene) scene.remove(p.mesh);
@@ -441,6 +759,14 @@ export class Player {
       w.mesh.material.dispose();
     }
     this.waveEffects.length = 0;
+
+    for (let i = this.volleyRainEffects.length - 1; i >= 0; i--) {
+      const v = this.volleyRainEffects[i];
+      if (scene) scene.remove(v.mesh);
+      v.mesh.geometry.dispose();
+      v.mesh.material.dispose();
+    }
+    this.volleyRainEffects.length = 0;
   }
 
   update(dt, scene, mobs = []) {
@@ -450,8 +776,25 @@ export class Player {
       }
     });
 
+    if (this.hasteTimer > 0) {
+      this.hasteTimer = Math.max(0, this.hasteTimer - dt);
+      if (this.hasteTimer === 0) {
+        this.hasteMult = 1;
+      }
+    }
+
+    if (this.rapidFireTimer > 0) {
+      this.rapidFireTimer = Math.max(0, this.rapidFireTimer - dt);
+      if (this.rapidFireTimer === 0) {
+        this.attackCooldown = this.baseAttackCooldown;
+      }
+    }
+
+    this.speed = this.getEffectiveSpeed();
+
     this.updateProjectiles(dt, scene, mobs);
     this._updateWaves(dt, scene);
+    this._updateVolleyRain(dt, scene);
 
     if (this.slashEffect && this.slashTimer > 0) {
       this.slashTimer -= dt;

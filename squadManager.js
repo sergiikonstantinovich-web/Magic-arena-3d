@@ -102,6 +102,10 @@ export class SquadManager {
     if (this.switchCooldown > 0 && heroId !== this.activeHeroId) return false;
 
     const prev = this.getLeader();
+    if (prev && typeof prev.clearAimPreview === 'function') {
+      prev.clearAimPreview(this.scene);
+    }
+
     if (spawnPos) {
       target.mesh.position.set(spawnPos.x, 0, spawnPos.z);
     } else if (prev && prev.mesh && heroId !== this.activeHeroId) {
@@ -135,6 +139,11 @@ export class SquadManager {
       hero.clearProjectiles(this.scene);
       hero.hp = hero.maxHp;
       hero.isDowned = false;
+      hero.hasteTimer = 0;
+      hero.hasteMult = 1;
+      hero.rapidFireTimer = 0;
+      hero.attackCooldown = hero.baseAttackCooldown ?? hero.attackCooldown;
+      hero.speed = hero.baseSpeed ?? hero.speed;
       hero.botAttackTimer = 0.35 + idx * 0.2;
       hero.setJoystickInput(0, 0, 0);
       hero.keyInput = { x: 0, z: 0 };
@@ -150,6 +159,9 @@ export class SquadManager {
     this.order.forEach((heroId) => {
       const hero = this.members[heroId];
       const bar = this.hpBars[heroId];
+      if (!visible && typeof hero?.clearAimPreview === 'function') {
+        hero.clearAimPreview(this.scene);
+      }
       if (hero?.mesh) hero.mesh.visible = visible && !hero.isDowned;
       if (bar?.container) bar.container.style.display = visible && !hero?.isDowned ? 'block' : 'none';
     });
@@ -165,6 +177,9 @@ export class SquadManager {
     hero.hp = 0;
     hero.isDowned = true;
     hero.mesh.visible = false;
+    if (typeof hero.clearAimPreview === 'function') {
+      hero.clearAimPreview(this.scene);
+    }
 
     const nextAliveId = this.order.find((id) => {
       const m = this.members[id];
@@ -197,8 +212,6 @@ export class SquadManager {
     }
   }
 
-  // Явно задаём вершины треугольника так, чтобы с ракурса камеры сверху-спереди
-  // все три точки всегда образовывали читаемый треугольник, а не одну линию.
   _getFormationOffset(heroId, leaderId, forwardX, forwardZ) {
     const rightX = -forwardZ;
     const rightZ = forwardX;
@@ -217,7 +230,6 @@ export class SquadManager {
       };
     }
 
-    // Лидер — Лучник или Маг: Воин на острие впереди, двое других разведены по глубине и сторонам
     if (heroId === 'warrior') {
       return {
         x: forwardX * 3.3,
@@ -265,8 +277,6 @@ export class SquadManager {
 
     this._updateLeaderMarker(dt, activeLeader);
 
-    // Поворачиваем строй только когда игрок реально задаёт направление джойстиком,
-    // чтобы автоповорот к мобам не сбивал геометрию треугольника
     const moveLen = Math.hypot(joystickState.x, joystickState.y);
     if (moveLen > 0.15) {
       const desiredYaw = Math.atan2(joystickState.x, joystickState.y);
@@ -286,6 +296,15 @@ export class SquadManager {
       if (!hero) return;
 
       if (heroId !== this.activeHeroId && !hero.isDowned) {
+        if (hero.hasteTimer > 0) {
+          hero.hasteTimer = Math.max(0, hero.hasteTimer - dt);
+          if (hero.hasteTimer === 0) {
+            hero.hasteMult = 1;
+          }
+        }
+        const effectiveSpeed = typeof hero.getEffectiveSpeed === 'function' ? hero.getEffectiveSpeed() : hero.speed;
+        hero.speed = effectiveSpeed;
+
         const offset = this._getFormationOffset(heroId, this.activeHeroId, fx, fz);
         const targetX = THREE.MathUtils.clamp(activeLeader.mesh.position.x + offset.x, -limitX, limitX);
         const targetZ = THREE.MathUtils.clamp(activeLeader.mesh.position.z + offset.z, -limitZ, limitZ);
@@ -296,7 +315,7 @@ export class SquadManager {
 
         if (dist > 0.22) {
           const catchUpMult = heroId === 'warrior' ? 1.65 : 1.35;
-          const moveSpeed = Math.min(hero.speed * catchUpMult, Math.max(hero.speed * 0.9, dist * 8.5));
+          const moveSpeed = Math.min(effectiveSpeed * catchUpMult, Math.max(effectiveSpeed * 0.9, dist * 8.5));
           hero.mesh.position.x += (dx / dist) * moveSpeed * dt;
           hero.mesh.position.z += (dz / dist) * moveSpeed * dt;
 
@@ -345,6 +364,7 @@ export class SquadManager {
       const hero = this.members[heroId];
       const bar = this.hpBars[heroId];
       if (hero) {
+        hero.clearAimPreview(this.scene);
         hero.clearProjectiles(this.scene);
         if (hero.mesh) this.scene.remove(hero.mesh);
       }
