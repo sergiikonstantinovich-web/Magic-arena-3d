@@ -377,11 +377,16 @@ function animate(now) {
       const camTargetZ = 11.2 + THREE.MathUtils.clamp(pz, -maxCamZOffset, maxCamZOffset);
       const camTargetY = 14.5;
 
-      camera.position.x = THREE.MathUtils.lerp(camera.position.x, camTargetX, dt * 7);
-      camera.position.y = THREE.MathUtils.lerp(camera.position.y, camTargetY, dt * 7);
-      camera.position.z = THREE.MathUtils.lerp(camera.position.z, camTargetZ, dt * 7);
-      camera.lookAt(camTargetX, 0, camTargetZ - 11.2);
+      const camSpeed = squad.cameraFocusLerp ?? 5.0;
+      const alpha = Math.min(1, dt * camSpeed);
+      camera.position.x = THREE.MathUtils.lerp(camera.position.x, camTargetX, alpha);
+      camera.position.y = THREE.MathUtils.lerp(camera.position.y, camTargetY, alpha);
+      camera.position.z = THREE.MathUtils.lerp(camera.position.z, camTargetZ, alpha);
+      camera.lookAt(camera.position.x, 0, camera.position.z - 11.2);
 
+      if (typeof squad.cameraFocusLerp === 'number' && squad.cameraFocusLerp < 5.0) {
+        squad.cameraFocusLerp = Math.min(5.0, squad.cameraFocusLerp + dt * 1.1);
+      }
 
       for (let i = mobs.length - 1; i >= 0; i--) {
         const mob = mobs[i];
