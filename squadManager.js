@@ -4,7 +4,6 @@ import { HERO_CLASSES } from './heroes.js';
 import { Player } from './player.js';
 import { HealthBar } from './healthBar.js';
 
-// Локальные смещения в системе координат отряда (при yaw = 0 "нос" смотрит в +Z)
 const TRIANGLE_OFFSETS = {
   warrior: { x: 0.0, z: 1.75 },
   archer:  { x: -2.05, z: -1.25 },
@@ -12,11 +11,7 @@ const TRIANGLE_OFFSETS = {
 };
 
 const FORMATION_RADIUS = 3.25;
-
-// Боковой ход лучника строго перпендикулярно стрелке (±3.0 м)
 const ARCHER_MAX_SIDE_OFFSET = 3.0;
-
-// Радиус круга свободного хода мага внутри его позиции
 const MAGE_CIRCLE_RADIUS = 1.65;
 
 export class SquadManager {
@@ -35,15 +30,11 @@ export class SquadManager {
     this.squadCenter = { x: -4, z: 1 };
     this.targetSquadCenter = null;
 
-    // Угол поворота строя (крутит воин)
     this.formationYaw = 0;
     this.rotateDir = 0;
     this.rotateSpeed = 2.6;
 
-    // Свободное боковое смещение лучника перпендикулярно стрелке (в диапазоне [-3.0, +3.0] м)
     this.archerSideOffset = 0;
-
-    // Свободный ход мага внутри круга радиусом MAGE_CIRCLE_RADIUS (в локальных координатах строя)
     this.mageFreeOffset = { x: 0, z: 0 };
 
     this.markerPulseTime = 0;
@@ -521,7 +512,6 @@ export class SquadManager {
       return;
     }
 
-    // Воин крутит строй на 360°
     if (this.activeHeroId === 'warrior' && this.rotateDir !== 0) {
       this.formationYaw += this.rotateDir * this.rotateSpeed * dt;
       if (this.formationYaw > Math.PI * 2) this.formationYaw -= Math.PI * 2;
@@ -545,7 +535,6 @@ export class SquadManager {
     const inputLen = Math.hypot(ix, iz);
     const isMoving = inputLen > 0.15;
 
-    // Вектор стрелки (вперёд по formationYaw) и перпендикуляр вправо (+1) / влево (-1)
     const arrowFx = Math.sin(this.formationYaw);
     const arrowFz = Math.cos(this.formationYaw);
     const perpRightX = arrowFz;
@@ -554,7 +543,17 @@ export class SquadManager {
     let activeHeroMoving = false;
 
     if (this.activeHeroId === 'warrior') {
-      if (isMoving) {
+      if (activeLeader.dashTimer > 0) {
+        activeHeroMoving = true;
+        this.targetSquadCenter = null;
+        const dashSpeed = activeLeader.dashSpeed || 24;
+        this.squadCenter.x += activeLeader.dashDir.x * dashSpeed * dt;
+        this.squadCenter.z += activeLeader.dashDir.z * dashSpeed * dt;
+
+        const clamped = this._clampCenter(this.squadCenter.x, this.squadCenter.z);
+        this.squadCenter.x = clamped.x;
+        this.squadCenter.z = clamped.z;
+      } else if (isMoving) {
         activeHeroMoving = true;
         this.targetSquadCenter = null;
         const nx = ix / inputLen;
@@ -582,7 +581,6 @@ export class SquadManager {
         }
       }
     } else if (this.activeHeroId === 'archer') {
-      // Свободный боковой ход лучника строго перпендикулярно стрелке в пределах ±3.0 м (без возврата в центр)
       if (isMoving) {
         activeHeroMoving = true;
         const nx = ix / inputLen;
@@ -597,7 +595,6 @@ export class SquadManager {
         );
       }
     } else if (this.activeHeroId === 'mage') {
-      // Свободный ход мага внутри круга радиусом MAGE_CIRCLE_RADIUS (без возврата в центр)
       if (isMoving) {
         activeHeroMoving = true;
         const nx = ix / inputLen;

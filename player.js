@@ -243,7 +243,6 @@ export class Player {
     }
 
     if (this.heroId === 'warrior' && slot === 'S3') {
-      // Индикатор волны воина на земле
       const waveLen = 7.5;
       const geo = new THREE.BoxGeometry(2.6, 0.22, waveLen);
       const mat = new THREE.MeshBasicMaterial({
@@ -711,26 +710,11 @@ export class Player {
       this.mesh.rotation.y = Math.atan2(this.dashDir.x, this.dashDir.z);
       this._spawnSlashRing(scene, this.mesh.position, 1.35, 0.2, '#38bdf8');
 
-      if (squad && squad.members) {
-        Object.keys(squad.members).forEach((id) => {
-          if (id === 'warrior') return;
-          const mate = squad.members[id];
-          if (!mate || mate.isDowned || !mate.mesh) return;
-          const clamped = this._clampToArena(
-            mate.mesh.position.x + this.dashDir.x * 3.8,
-            mate.mesh.position.z + this.dashDir.z * 3.8
-          );
-          mate.mesh.position.x = clamped.x;
-          mate.mesh.position.z = clamped.z;
-        });
-      }
-
       this.skillCooldowns.S1 = 3.5;
       return { used: true, cooldown: 3.5 };
     }
 
     if (slot === 'S2') {
-      // S2 воина без джойстика прицеливания
       const radius = Math.max(2.8, this.attackRadius * 1.45);
       const dmg = Math.round(this.attackDamage * 1.5);
       this._spawnSlashRing(scene, this.mesh.position, radius, 0.25, '#60a5fa');
@@ -742,7 +726,6 @@ export class Player {
     }
 
     if (slot === 'S3') {
-      // S3 воина — волна по прицелу/направлению
       const resolved = this._resolveAimTarget(mobs, aimData, 5.0);
       const dir = { x: resolved.dirX, z: resolved.dirZ };
       this.mesh.rotation.y = Math.atan2(dir.x, dir.z);
@@ -753,7 +736,6 @@ export class Player {
     }
 
     if (slot === 'ULT') {
-      // Ульт воина — чистый стан без урона, без джойстика и без зажатия
       const radius = Math.max(4.4, this.attackRadius * 2.2);
       this.clearAimPreview(scene);
       this._spawnSlashRing(scene, this.mesh.position, radius, 0.35, '#facc15');
@@ -829,7 +811,6 @@ export class Player {
       return;
     }
 
-    // Автоатака воина — только по одной ближайшей цели (без массового удара и без кольца на земле)
     const singleTarget = this._findNearestMob(mobs, this.attackRadius + 0.6);
     if (singleTarget && onHit) {
       this._aimAtTarget(singleTarget.mesh.position);
