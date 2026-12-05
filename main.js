@@ -370,17 +370,18 @@ function animate(now) {
       const px = currentLeader.mesh.position.x;
       const pz = currentLeader.mesh.position.z;
 
-      const maxCamX = ARENA_SIZE.width * 0.5 - 8;
-      const maxCamZOffset = ARENA_SIZE.depth * 0.5 - 8;
+      const maxCamX = ARENA_SIZE.width * 0.5 - 5.5;
+      const maxCamZOffset = ARENA_SIZE.depth * 0.5 - 5.5;
 
       const camTargetX = THREE.MathUtils.clamp(px, -maxCamX, maxCamX);
-      const camTargetZ = 17 + THREE.MathUtils.clamp(pz, -maxCamZOffset, maxCamZOffset);
-      const camTargetY = 22;
+      const camTargetZ = 11.2 + THREE.MathUtils.clamp(pz, -maxCamZOffset, maxCamZOffset);
+      const camTargetY = 14.5;
 
       camera.position.x = THREE.MathUtils.lerp(camera.position.x, camTargetX, dt * 7);
       camera.position.y = THREE.MathUtils.lerp(camera.position.y, camTargetY, dt * 7);
       camera.position.z = THREE.MathUtils.lerp(camera.position.z, camTargetZ, dt * 7);
-      camera.lookAt(camTargetX, 0, camTargetZ - 17);
+      camera.lookAt(camTargetX, 0, camTargetZ - 11.2);
+
 
       for (let i = mobs.length - 1; i >= 0; i--) {
         const mob = mobs[i];

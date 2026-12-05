@@ -18,6 +18,7 @@ export class SquadManager {
 
     this.formationYaw = 0;
     this.markerPulseTime = 0;
+    this.rigElapsed = 0;
 
     this._createLeaderMarker();
     this._initMembers();
@@ -261,6 +262,8 @@ export class SquadManager {
   }
 
   update(dt, joystickState, mobs, onHitCallback) {
+    this.rigElapsed += dt;
+
     if (this.switchCooldown > 0) {
       this.switchCooldown = Math.max(0, this.switchCooldown - dt);
     }
@@ -300,7 +303,11 @@ export class SquadManager {
       const bar = this.hpBars[heroId];
       if (!hero) return;
 
-      if (heroId !== this.activeHeroId && !hero.isDowned) {
+      let isHeroMoving = false;
+
+      if (heroId === this.activeHeroId && !hero.isDowned) {
+        isHeroMoving = moveLen > 0.15;
+      } else if (heroId !== this.activeHeroId && !hero.isDowned) {
         if (typeof hero._updateShieldDome === 'function') {
           hero._updateShieldDome(dt, this.scene);
         }
@@ -323,6 +330,7 @@ export class SquadManager {
         const dist = Math.hypot(dx, dz);
 
         if (dist > 0.22) {
+          isHeroMoving = true;
           const catchUpMult = heroId === 'warrior' ? 1.65 : 1.35;
           const moveSpeed = Math.min(effectiveSpeed * catchUpMult, Math.max(effectiveSpeed * 0.9, dist * 8.5));
           hero.mesh.position.x += (dx / dist) * moveSpeed * dt;
@@ -339,11 +347,16 @@ export class SquadManager {
           const nearest = hero._findNearestMob(mobs, Math.max(7, hero.attackRadius * 2.3));
           if (nearest) {
             hero.performAttack(this.scene, onHitCallback, mobs);
+            hero.mesh?.userData?.rig?.triggerAction?.();
             hero.botAttackTimer = HERO_CLASSES[heroId]?.attackCooldown ?? 0.85;
           } else {
             hero.botAttackTimer = 0.25;
           }
         }
+      }
+
+      if (!hero.isDowned && hero.mesh?.userData?.rig) {
+        hero.mesh.userData.rig.update(dt, this.rigElapsed, isHeroMoving);
       }
 
       if (bar) {
