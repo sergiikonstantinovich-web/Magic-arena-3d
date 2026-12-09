@@ -3,6 +3,7 @@ import { ARENA_SIZE } from './scene.js';
 import { HERO_CLASSES } from './heroes.js';
 import { Player } from './player.js';
 import { HealthBar } from './healthBar.js';
+import { AUTO_ATTACK_RANGE } from './enemySquadManager.js';
 
 const TRIANGLE_OFFSETS = {
   warrior: { x: 0.0, z: 1.75 },
@@ -13,6 +14,9 @@ const TRIANGLE_OFFSETS = {
 const FORMATION_RADIUS = 3.25;
 const ARCHER_MAX_SIDE_OFFSET = 3.0;
 const MAGE_CIRCLE_RADIUS = 1.65;
+const DEV_RESPAWN_SECONDS = 5.0;
+const ALLY_HP_BAR_COLOR = '#22c55e';
+const BASIC_ATTACK_DIVISOR = 5; // Делим урон базовой атаки на 5
 
 export class SquadManager {
   constructor(scene, options = {}) {
@@ -28,11 +32,17 @@ export class SquadManager {
     this.cameraFocusLerp = 7.0;
 
     this.squadCenter = { x: -4, z: 1 };
+    this.spawnBasePos = { x: -4, z: 2 };
     this.targetSquadCenter = null;
 
     this.formationYaw = 0;
     this.rotateDir = 0;
     this.rotateSpeed = 2.6;
+
+    // Позиция тела/трупа воина при выбывании (используется для фиксации стрелки)
+    this.warriorCorpsePos = null;
+    this.respawnTimer = 0;
+    this.isRespawning = false;
 
     this.archerSideOffset = 0;
     this.mageFreeOffset = { x: 0, z: 0 };
@@ -43,6 +53,7 @@ export class SquadManager {
 
     this._createLeaderMarker();
     this._createFormationRing();
+    this._createRoleTracks();
     this._createRotateControls();
     this._initMembers();
     this._syncPositionsImmediate();
@@ -133,6 +144,106 @@ export class SquadManager {
     this.scene.add(this.formationRingGroup);
   }
 
+  _createArcherStripTexture() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 96;
+    const ctx = canvas.getContext('2d');
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Полоса коридора движения лучника
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.16)';
+    ctx.fillRect(16, 22, canvas.width - 32, 52);
+
+    ctx.strokeStyle = 'rgba(134, 239, 172, 0.75)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(16, 22, canvas.width - 32, 52);
+
+    // Центральная пунктирная линия
+    ctx.setLineDash([10, 8]);
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.65)';
+    ctx.beginPath();
+    ctx.moveTo(46, 48);
+    ctx.lineTo(canvas.width - 46, 48);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Стрелки направления влево и вправо
+    ctx.fillStyle = 'rgba(187, 247, 208, 0.95)';
+    ctx.beginPath();
+    ctx.moveTo(14, 48);
+    ctx.lineTo(40, 28);
+    ctx.lineTo(40, 41);
+    ctx.lineTo(74, 41);
+    ctx.lineTo(74, 55);
+    ctx.lineTo(40, 55);
+    ctx.lineTo(40, 68);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(canvas.width - 14, 48);
+    ctx.lineTo(canvas.width - 40, 28);
+    ctx.lineTo(canvas.width - 40, 41);
+    ctx.lineTo(canvas.width - 74, 41);
+    ctx.lineTo(canvas.width - 74, 55);
+    ctx.lineTo(canvas.width - 40, 55);
+    ctx.lineTo(canvas.width - 40, 68);
+    ctx.closePath();
+    ctx.fill();
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  _createRoleTracks() {
+    // 1. Круг под ногами мага (зона радиального движения)
+    const mageRingGeo = new THREE.RingGeometry(MAGE_CIRCLE_RADIUS - 0.1, MAGE_CIRCLE_RADIUS + 0.04, 40);
+    mageRingGeo.rotateX(-Math.PI / 2);
+    const mageRingMat = new THREE.MeshBasicMaterial({
+      color: '#c084fc',
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide
+    });
+    this.mageTrackRing = new THREE.Mesh(mageRingGeo, mageRingMat);
+    this.mageTrackRing.position.y = 0.05;
+    this.mageTrackRing.visible = false;
+    this.scene.add(this.mageTrackRing);
+
+    const mageFillGeo = new THREE.CircleGeometry(MAGE_CIRCLE_RADIUS - 0.1, 40);
+    mageFillGeo.rotateX(-Math.PI / 2);
+    const mageFillMat = new THREE.MeshBasicMaterial({
+      color: '#a855f7',
+      transparent: true,
+      opacity: 0.08,
+      side: THREE.DoubleSide
+    });
+    this.mageTrackFill = new THREE.Mesh(mageFillGeo, mageFillMat);
+    this.mageTrackFill.position.y = -0.004;
+    this.mageTrackRing.add(this.mageTrackFill);
+
+    // 2. Полоса со стрелками под ногами лучника (боковой коридор + направление поворота строя)
+    const stripWidth = ARCHER_MAX_SIDE_OFFSET * 2 + 1.4;
+    const stripDepth = 1.25;
+    const stripGeo = new THREE.PlaneGeometry(stripWidth, stripDepth);
+    stripGeo.rotateX(-Math.PI / 2);
+    const stripTex = this._createArcherStripTexture();
+    const stripMat = new THREE.MeshBasicMaterial({
+      map: stripTex,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    this.archerTrackStrip = new THREE.Mesh(stripGeo, stripMat);
+    this.archerTrackStrip.position.y = 0.05;
+    this.archerTrackStrip.visible = false;
+    this.scene.add(this.archerTrackStrip);
+  }
+
   _createRotateControls() {
     this.rotateHudEl = document.createElement('div');
     this.rotateHudEl.style.cssText = `
@@ -201,6 +312,22 @@ export class SquadManager {
     document.body.appendChild(this.rotateHudEl);
   }
 
+  _isWarriorDowned() {
+    const w = this.members.warrior;
+    return !w || Boolean(w.isDowned);
+  }
+
+  _getArrowYaw() {
+    if (this._isWarriorDowned() && this.warriorCorpsePos) {
+      const dx = this.warriorCorpsePos.x - this.squadCenter.x;
+      const dz = this.warriorCorpsePos.z - this.squadCenter.z;
+      if (Math.hypot(dx, dz) > 0.01) {
+        return Math.atan2(dx, dz);
+      }
+    }
+    return this.formationYaw;
+  }
+
   _rotateOffset(off, yaw) {
     const cos = Math.cos(yaw);
     const sin = Math.sin(yaw);
@@ -234,6 +361,7 @@ export class SquadManager {
     this.order.forEach((heroId, idx) => {
       const cfg = HERO_CLASSES[heroId] ?? HERO_CLASSES.warrior;
       const hero = new Player(this.scene, cfg);
+      hero.roleId = heroId;
       hero.isDowned = false;
       hero.botAttackTimer = 0.4 + idx * 0.25;
 
@@ -241,13 +369,28 @@ export class SquadManager {
         offsetY: 2.2,
         width: 56,
         height: 7,
-        color: heroId === 'warrior' ? '#38bdf8' : heroId === 'archer' ? '#4ade80' : '#c084fc'
+        color: ALLY_HP_BAR_COLOR
       });
       bar.container.style.display = 'none';
 
       this.members[heroId] = hero;
       this.hpBars[heroId] = bar;
     });
+  }
+
+  _wrapBasicHitCallback(onHitCallback) {
+    if (!onHitCallback) return null;
+    return (targetPos, radius, damage) => {
+      const dividedDmg = Math.max(1, Math.round((damage ?? 0) / BASIC_ATTACK_DIVISOR));
+      onHitCallback(targetPos, radius, dividedDmg);
+    };
+  }
+
+  getAliveMembers() {
+    if (this.isRespawning || !this._isVisible) return [];
+    return this.order
+      .map((id) => this.members[id])
+      .filter((m) => m && !m.isDowned && m.hp > 0 && m.mesh?.visible);
   }
 
   _clampCenter(cx, cz) {
@@ -264,22 +407,24 @@ export class SquadManager {
     this.squadCenter.x = clamped.x;
     this.squadCenter.z = clamped.z;
 
+    const arrowYaw = this._getArrowYaw();
+
     this.order.forEach((heroId) => {
       const hero = this.members[heroId];
       if (!hero || hero.isDowned) return;
       const localOff = this._getHeroLocalOffset(heroId);
-      const rotOff = this._rotateOffset(localOff, this.formationYaw);
+      const rotOff = this._rotateOffset(localOff, arrowYaw);
       hero.mesh.position.set(this.squadCenter.x + rotOff.x, 0, this.squadCenter.z + rotOff.z);
     });
 
     if (this.formationRingGroup) {
       this.formationRingGroup.position.set(this.squadCenter.x, 0.04, this.squadCenter.z);
-      this.formationRingGroup.rotation.y = this.formationYaw;
+      this.formationRingGroup.rotation.y = arrowYaw;
     }
   }
 
   _updateLeaderMarker(dt, leader) {
-    if (!this.leaderMarker || !leader || leader.isDowned || !leader.mesh.visible) {
+    if (!this.leaderMarker || !leader || leader.isDowned || !leader.mesh.visible || this.isRespawning) {
       if (this.leaderMarker) this.leaderMarker.visible = false;
       return;
     }
@@ -300,12 +445,50 @@ export class SquadManager {
   }
 
   _updateFormationVisualsAndButtons(camera) {
-    const canShowControls = this._isVisible && this.activeHeroId === 'warrior';
+    const warriorAlive = !this._isWarriorDowned();
+    const canShow = this._isVisible && !this.isRespawning;
+    const isWarriorActive = canShow && this.activeHeroId === 'warrior';
+    const isArcherActive = canShow && this.activeHeroId === 'archer';
+    const isMageActive = canShow && this.activeHeroId === 'mage';
+    const canShowControls = isWarriorActive && warriorAlive;
+    const arrowYaw = this._getArrowYaw();
 
+    // Показываем только траекторию выбранного в данный момент героя
     if (this.formationRingGroup) {
-      this.formationRingGroup.visible = this._isVisible;
-      this.formationRingGroup.position.set(this.squadCenter.x, 0.04, this.squadCenter.z);
-      this.formationRingGroup.rotation.y = this.formationYaw;
+      this.formationRingGroup.visible = isWarriorActive;
+      if (isWarriorActive) {
+        this.formationRingGroup.position.set(this.squadCenter.x, 0.04, this.squadCenter.z);
+        this.formationRingGroup.rotation.y = arrowYaw;
+      }
+    }
+
+    const mageHero = this.members.mage;
+    if (this.mageTrackRing) {
+      const mageAlive = isMageActive && mageHero && !mageHero.isDowned;
+      this.mageTrackRing.visible = Boolean(mageAlive);
+      if (mageAlive) {
+        const mageBaseRot = this._rotateOffset(TRIANGLE_OFFSETS.mage, arrowYaw);
+        this.mageTrackRing.position.set(
+          this.squadCenter.x + mageBaseRot.x,
+          0.05,
+          this.squadCenter.z + mageBaseRot.z
+        );
+      }
+    }
+
+    const archerHero = this.members.archer;
+    if (this.archerTrackStrip) {
+      const archerAlive = isArcherActive && archerHero && !archerHero.isDowned;
+      this.archerTrackStrip.visible = Boolean(archerAlive);
+      if (archerAlive) {
+        const archerBaseRot = this._rotateOffset(TRIANGLE_OFFSETS.archer, arrowYaw);
+        this.archerTrackStrip.position.set(
+          this.squadCenter.x + archerBaseRot.x,
+          0.05,
+          this.squadCenter.z + archerBaseRot.z
+        );
+        this.archerTrackStrip.rotation.y = arrowYaw;
+      }
     }
 
     if (!this.rotateHudEl) return;
@@ -362,7 +545,7 @@ export class SquadManager {
       this.mageFreeOffset.z = 0;
 
       const localOff = this._getHeroLocalOffset(heroId);
-      const rotOff = this._rotateOffset(localOff, this.formationYaw);
+      const rotOff = this._rotateOffset(localOff, this._getArrowYaw());
       this.squadCenter.x = spawnPos.x - rotOff.x;
       this.squadCenter.z = spawnPos.z - rotOff.z;
       this.targetSquadCenter = null;
@@ -373,6 +556,7 @@ export class SquadManager {
     }
 
     this.activeHeroId = heroId;
+    this._updateFormationVisualsAndButtons(this.scene.userData?.camera ?? null);
 
     if (this.onHeroSwitch) {
       this.onHeroSwitch(target);
@@ -384,13 +568,20 @@ export class SquadManager {
     return this.members[this.activeHeroId] ?? this.members.warrior;
   }
 
-  resetSquad(startHeroId = 'warrior', basePos = { x: -4, z: 2 }) {
+  resetSquad(startHeroId = 'warrior', basePos = null) {
+    if (basePos) {
+      this.spawnBasePos = { x: basePos.x, z: basePos.z };
+    }
+
     this.switchCooldown = 0;
     this.cameraFocusLerp = 7.0;
     this.markerPulseTime = 0;
     this.targetSquadCenter = null;
     this.formationYaw = 0;
     this.rotateDir = 0;
+    this.warriorCorpsePos = null;
+    this.respawnTimer = 0;
+    this.isRespawning = false;
     this.archerSideOffset = 0;
     this.mageFreeOffset.x = 0;
     this.mageFreeOffset.z = 0;
@@ -398,14 +589,16 @@ export class SquadManager {
     this.activeHeroId = HERO_CLASSES[startHeroId] ? startHeroId : 'warrior';
     const localOff = this._getHeroLocalOffset(this.activeHeroId);
     const rotOff = this._rotateOffset(localOff, this.formationYaw);
-    this.squadCenter = this._clampCenter(basePos.x - rotOff.x, basePos.z - rotOff.z);
+    this.squadCenter = this._clampCenter(this.spawnBasePos.x - rotOff.x, this.spawnBasePos.z - rotOff.z);
 
     this.order.forEach((heroId, idx) => {
       const hero = this.members[heroId];
+      const bar = this.hpBars[heroId];
       if (!hero) return;
       hero.clearProjectiles(this.scene);
       hero.hp = hero.maxHp;
       hero.isDowned = false;
+      hero.dashTimer = 0;
       hero.hasteTimer = 0;
       hero.hasteMult = 1;
       hero.rapidFireTimer = 0;
@@ -414,7 +607,10 @@ export class SquadManager {
       hero.botAttackTimer = 0.35 + idx * 0.2;
       hero.setJoystickInput(0, 0, 0);
       hero.keyInput = { x: 0, z: 0 };
-      hero.mesh.visible = true;
+      hero.mesh.visible = this._isVisible;
+      if (bar?.container) {
+        bar.container.style.display = this._isVisible ? 'block' : 'none';
+      }
     });
 
     this._syncPositionsImmediate();
@@ -434,61 +630,101 @@ export class SquadManager {
       if (!this._isVisible && typeof hero?.clearAimPreview === 'function') {
         hero.clearAimPreview(this.scene);
       }
-      if (hero?.mesh) hero.mesh.visible = this._isVisible && !hero.isDowned;
+      if (hero?.mesh) hero.mesh.visible = this._isVisible && !hero.isDowned && !this.isRespawning;
       if (hero?.shieldDomeMesh) {
-        hero.shieldDomeMesh.visible = this._isVisible && !hero.isDowned && hero.shieldTimer > 0;
+        hero.shieldDomeMesh.visible = this._isVisible && !hero.isDowned && !this.isRespawning && hero.shieldTimer > 0;
       }
-      if (bar?.container) bar.container.style.display = this._isVisible && !hero?.isDowned ? 'block' : 'none';
+      if (bar?.container) {
+        bar.container.style.display = this._isVisible && !hero?.isDowned && !this.isRespawning ? 'block' : 'none';
+      }
     });
 
     if (!this._isVisible) {
       this.rotateDir = 0;
       if (this.leaderMarker) this.leaderMarker.visible = false;
       if (this.formationRingGroup) this.formationRingGroup.visible = false;
+      if (this.mageTrackRing) this.mageTrackRing.visible = false;
+      if (this.archerTrackStrip) this.archerTrackStrip.visible = false;
       if (this.rotateHudEl) this.rotateHudEl.style.display = 'none';
     }
   }
 
   _handleHeroDowned(heroId) {
     const hero = this.members[heroId];
-    if (!hero) return;
+    if (!hero || hero.isDowned) return;
+
+    if (heroId === 'warrior' && hero.mesh) {
+      this.warriorCorpsePos = {
+        x: hero.mesh.position.x,
+        z: hero.mesh.position.z
+      };
+      this.formationYaw = this._getArrowYaw();
+      this.rotateDir = 0;
+    }
+
     hero.hp = 0;
     hero.isDowned = true;
     hero.mesh.visible = false;
+    if (this.hpBars[heroId]?.container) {
+      this.hpBars[heroId].container.style.display = 'none';
+    }
     if (typeof hero.clearAimPreview === 'function') {
       hero.clearAimPreview(this.scene);
     }
 
-    const nextAliveId = this.order.find((id) => {
+    const aliveIds = this.order.filter((id) => {
       const m = this.members[id];
       return m && !m.isDowned && m.hp > 0;
     });
 
-    if (!nextAliveId) {
+    if (aliveIds.length === 0) {
+      this.isRespawning = true;
+      this.respawnTimer = DEV_RESPAWN_SECONDS;
+      this.rotateDir = 0;
       if (this.leaderMarker) this.leaderMarker.visible = false;
       if (this.formationRingGroup) this.formationRingGroup.visible = false;
+      if (this.mageTrackRing) this.mageTrackRing.visible = false;
+      if (this.archerTrackStrip) this.archerTrackStrip.visible = false;
       if (this.rotateHudEl) this.rotateHudEl.style.display = 'none';
       if (this.onSquadDefeated) this.onSquadDefeated();
       return;
     }
 
     if (heroId === this.activeHeroId) {
-      const fallback = this.members[nextAliveId];
-      this.activeHeroId = nextAliveId;
-      this.setActiveHero(nextAliveId);
-      if (this.onHeroSwitch && fallback) this.onHeroSwitch(fallback);
+      const fallbackId = aliveIds[0];
+      this.activeHeroId = fallbackId;
+      if (this.onHeroSwitch && this.members[fallbackId]) {
+        this.onHeroSwitch(this.members[fallbackId]);
+      }
+    }
+  }
+
+  damageMember(targetOrId, amount) {
+    if (this.isRespawning) return;
+
+    let heroId = null;
+    if (typeof targetOrId === 'string') {
+      heroId = targetOrId;
+    } else if (targetOrId && typeof targetOrId === 'object') {
+      heroId = targetOrId.roleId ?? this.order.find((id) => this.members[id] === targetOrId) ?? null;
+    }
+
+    const hero = heroId ? this.members[heroId] : null;
+    if (!hero || hero.isDowned || hero.hp <= 0) return;
+
+    const reduction = hero.damageReduction || 0;
+    const finalDmg = amount * (1 - reduction);
+    hero.hp = Math.max(0, hero.hp - finalDmg);
+    if (hero.hp <= 0) {
+      this._handleHeroDowned(heroId);
     }
   }
 
   damageLeader(amount) {
+    if (this.isRespawning) return;
     const leader = this.getLeader();
     if (!leader || leader.isDowned) return;
-    const reduction = leader.damageReduction || 0;
-    const finalDmg = amount * (1 - reduction);
-    leader.hp = Math.max(0, leader.hp - finalDmg);
-    if (leader.hp <= 0) {
-      this._handleHeroDowned(this.activeHeroId);
-    }
+    this.damageMember(leader, amount);
   }
 
   _lerpAngle(current, target, t) {
@@ -501,18 +737,42 @@ export class SquadManager {
   update(dt, joystickState, mobs, onHitCallback) {
     this.rigElapsed += dt;
 
+    if (this.isRespawning) {
+      this.respawnTimer -= dt;
+      if (this.leaderMarker) this.leaderMarker.visible = false;
+      if (this.formationRingGroup) this.formationRingGroup.visible = false;
+      if (this.mageTrackRing) this.mageTrackRing.visible = false;
+      if (this.archerTrackStrip) this.archerTrackStrip.visible = false;
+      if (this.rotateHudEl) this.rotateHudEl.style.display = 'none';
+
+      if (this.respawnTimer <= 0) {
+        this.resetSquad('warrior', this.spawnBasePos);
+      }
+      return;
+    }
+
     if (this.switchCooldown > 0) {
       this.switchCooldown = Math.max(0, this.switchCooldown - dt);
     }
 
-    const activeLeader = this.getLeader();
+    const warriorAlive = !this._isWarriorDowned();
+
+    let activeLeader = this.getLeader();
     if (!activeLeader || activeLeader.isDowned) {
-      this._updateLeaderMarker(dt, null);
-      this._updateFormationVisualsAndButtons(this.scene.userData?.camera ?? null);
-      return;
+      const aliveId = this.order.find((id) => {
+        const m = this.members[id];
+        return m && !m.isDowned && m.hp > 0;
+      });
+      if (!aliveId) {
+        this.isRespawning = true;
+        this.respawnTimer = DEV_RESPAWN_SECONDS;
+        return;
+      }
+      this.activeHeroId = aliveId;
+      activeLeader = this.members[aliveId];
     }
 
-    if (this.activeHeroId === 'warrior' && this.rotateDir !== 0) {
+    if (this.activeHeroId === 'warrior' && warriorAlive && this.rotateDir !== 0) {
       this.formationYaw += this.rotateDir * this.rotateSpeed * dt;
       if (this.formationYaw > Math.PI * 2) this.formationYaw -= Math.PI * 2;
       if (this.formationYaw < -Math.PI * 2) this.formationYaw += Math.PI * 2;
@@ -535,14 +795,15 @@ export class SquadManager {
     const inputLen = Math.hypot(ix, iz);
     const isMoving = inputLen > 0.15;
 
-    const arrowFx = Math.sin(this.formationYaw);
-    const arrowFz = Math.cos(this.formationYaw);
+    const activeArrowYaw = this._getArrowYaw();
+    const arrowFx = Math.sin(activeArrowYaw);
+    const arrowFz = Math.cos(activeArrowYaw);
     const perpRightX = arrowFz;
     const perpRightZ = -arrowFx;
 
     let activeHeroMoving = false;
 
-    if (this.activeHeroId === 'warrior') {
+    if (this.activeHeroId === 'warrior' && warriorAlive) {
       if (activeLeader.dashTimer > 0) {
         activeHeroMoving = true;
         this.targetSquadCenter = null;
@@ -601,8 +862,8 @@ export class SquadManager {
         const nz = iz / inputLen;
         const clampedForce = Math.min(1, inputLen);
 
-        const cos = Math.cos(-this.formationYaw);
-        const sin = Math.sin(-this.formationYaw);
+        const cos = Math.cos(-activeArrowYaw);
+        const sin = Math.sin(-activeArrowYaw);
         const localDirX = nx * cos + nz * sin;
         const localDirZ = -nx * sin + nz * cos;
 
@@ -617,7 +878,8 @@ export class SquadManager {
       }
     }
 
-    const formationLookYaw = this.formationYaw;
+    const finalArrowYaw = this._getArrowYaw();
+    const dividedBasicHit = this._wrapBasicHitCallback(onHitCallback);
 
     this.order.forEach((heroId) => {
       const hero = this.members[heroId];
@@ -628,7 +890,7 @@ export class SquadManager {
       }
 
       const localOff = this._getHeroLocalOffset(heroId);
-      const rotOff = this._rotateOffset(localOff, this.formationYaw);
+      const rotOff = this._rotateOffset(localOff, finalArrowYaw);
       const posX = this.squadCenter.x + rotOff.x;
       const posZ = this.squadCenter.z + rotOff.z;
       hero.mesh.position.set(posX, 0, posZ);
@@ -640,12 +902,12 @@ export class SquadManager {
         activeLeader.setJoystickInput(joystickState.x, joystickState.y, joystickState.force);
         activeLeader.update(dt, this.scene, mobs);
         hero.mesh.position.set(posX, 0, posZ);
-        hero.mesh.rotation.y = this._lerpAngle(hero.mesh.rotation.y, formationLookYaw, dt * 12);
+        hero.mesh.rotation.y = this._lerpAngle(hero.mesh.rotation.y, finalArrowYaw, dt * 12);
         if (hero.hp <= 0 && !hero.isDowned) {
           this._handleHeroDowned(this.activeHeroId);
         }
       } else {
-        isThisHeroMoving = this.activeHeroId === 'warrior' && isMoving;
+        isThisHeroMoving = this.activeHeroId === 'warrior' && warriorAlive && isMoving;
 
         if (typeof hero._updateShieldDome === 'function') {
           hero._updateShieldDome(dt, this.scene);
@@ -656,15 +918,16 @@ export class SquadManager {
           if (hero.hasteTimer === 0) hero.hasteMult = 1;
         }
 
-        hero.mesh.rotation.y = this._lerpAngle(hero.mesh.rotation.y, formationLookYaw, dt * 10);
+        hero.mesh.rotation.y = this._lerpAngle(hero.mesh.rotation.y, finalArrowYaw, dt * 10);
 
         hero.updateProjectiles(dt, this.scene, mobs);
 
         hero.botAttackTimer -= dt;
         if (hero.botAttackTimer <= 0 && Array.isArray(mobs) && mobs.length > 0) {
-          const nearest = hero._findNearestMob(mobs, Math.max(7, hero.attackRadius * 2.3));
+          const range = AUTO_ATTACK_RANGE[heroId] ?? 7.5;
+          const nearest = hero._findNearestMob(mobs, range);
           if (nearest) {
-            hero.performAttack(this.scene, onHitCallback, mobs);
+            hero.performAttack(this.scene, dividedBasicHit, mobs);
             hero.mesh?.userData?.rig?.triggerAction?.();
             hero.botAttackTimer = HERO_CLASSES[heroId]?.attackCooldown ?? 0.85;
           } else {
@@ -690,6 +953,7 @@ export class SquadManager {
   }
 
   updateBarsCamera(camera) {
+    if (this.isRespawning) return;
     this.order.forEach((heroId) => {
       const hero = this.members[heroId];
       const bar = this.hpBars[heroId];
@@ -708,6 +972,12 @@ export class SquadManager {
     }
     if (this.formationRingGroup && this.formationRingGroup.parent) {
       this.formationRingGroup.parent.remove(this.formationRingGroup);
+    }
+    if (this.mageTrackRing && this.mageTrackRing.parent) {
+      this.mageTrackRing.parent.remove(this.mageTrackRing);
+    }
+    if (this.archerTrackStrip && this.archerTrackStrip.parent) {
+      this.archerTrackStrip.parent.remove(this.archerTrackStrip);
     }
     if (this.leaderMarker && this.leaderMarker.parent) {
       this.leaderMarker.parent.remove(this.leaderMarker);

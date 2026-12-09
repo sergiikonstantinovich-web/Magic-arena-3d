@@ -12,9 +12,9 @@ export class RightCombatHUD {
     this.skillCooldowns = [0, 0, 0, 0];
     this.skillMaxCooldowns = [3.0, 4.0, 5.0, 8.0];
     this.skillButtons = [];
-    this.heroButtons = {};
     this.order = ['warrior', 'archer', 'mage'];
     this.currentHeroId = 'warrior';
+    this._latestSquad = null;
 
     this.activeHold = null;
 
@@ -25,22 +25,32 @@ export class RightCombatHUD {
   }
 
   _supportsAimHoldForHero(heroId, idx) {
-    // idx: 0 = S1, 1 = S2, 2 = S3, 3 = ULT
     if (heroId === 'warrior') {
-      return idx === 2; // Только S3 (волна)
+      return idx === 2;
     }
     if (heroId === 'archer') {
-      return idx === 2 || idx === 3; // S3 и ULT (S2 без джойстика)
+      return idx === 2 || idx === 3;
     }
     if (heroId === 'mage') {
-      return idx === 1 || idx === 2 || idx === 3; // S2, S3, ULT
+      return idx === 1 || idx === 2 || idx === 3;
     }
     return false;
   }
 
   _shouldShowChargeBar(heroId, idx) {
-    // Полоска зажатия только у лучника на ульте
     return heroId === 'archer' && idx === 3;
+  }
+
+  _getNextAliveHeroId(squad) {
+    const startIdx = Math.max(0, this.order.indexOf(this.currentHeroId));
+    for (let step = 1; step <= this.order.length; step++) {
+      const candidateId = this.order[(startIdx + step) % this.order.length];
+      const member = squad?.members?.[candidateId];
+      if (!member || (!member.isDowned && member.hp > 0)) {
+        return candidateId;
+      }
+    }
+    return null;
   }
 
   _createDom() {
@@ -176,55 +186,51 @@ export class RightCombatHUD {
       this.container.appendChild(btn);
     });
 
-    const squadRow = document.createElement('div');
-    Object.assign(squadRow.style, {
+    // Круглая кнопка переключения героя, сдвинута левее S1 и атаки
+    const switchBtn = document.createElement('button');
+    switchBtn.type = 'button';
+    switchBtn.id = 'switch-hero-btn';
+    Object.assign(switchBtn.style, {
       position: 'fixed',
-      right: '175px',
-      bottom: '22px',
+      right: '182px',
+      bottom: '24px',
       display: 'flex',
       flexDirection: 'column',
-      gap: '6px',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: '1px',
+      width: '50px',
+      height: '50px',
+      padding: '0',
+      borderRadius: '50%',
+      border: '2px solid rgba(250, 204, 21, 0.88)',
+      background: 'radial-gradient(circle at 35% 30%, rgba(30, 41, 59, 0.96), rgba(15, 23, 42, 0.94))',
+      color: '#f8fafc',
+      lineHeight: '1.05',
       pointerEvents: 'auto',
+      touchAction: 'none',
+      cursor: 'pointer',
+      boxShadow: '0 4px 12px rgba(0, 0, 0, 0.45)',
       zIndex: '1100'
     });
 
-    this.order.forEach((heroId) => {
-      const cfg = HERO_CLASSES[heroId];
-      if (!cfg) return;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      Object.assign(btn.style, {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '6px',
-        width: '92px',
-        padding: '5px 8px',
-        borderRadius: '10px',
-        border: '1.5px solid rgba(148, 163, 184, 0.5)',
-        background: 'rgba(15, 23, 42, 0.86)',
-        color: '#f8fafc',
-        fontSize: '11px',
-        fontWeight: '700',
-        cursor: 'pointer',
-        touchAction: 'none'
-      });
-      btn.innerHTML = `<span>${cfg.icon} ${cfg.name}</span><span class="hp-txt">${cfg.maxHp}</span>`;
+    const initCfg = HERO_CLASSES[this.currentHeroId] ?? HERO_CLASSES.warrior;
+    switchBtn.innerHTML = `<span class="hero-ico" style="font-size:15px">${initCfg.icon}</span><span class="hero-hp" style="font-size:10px;font-weight:900;color:#86efac">${initCfg.maxHp}</span>`;
 
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.cancelHold();
-        if (this.onSwitchHero) this.onSwitchHero(heroId);
-      });
+    switchBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.cancelHold();
 
-      this.heroButtons[heroId] = btn;
-      squadRow.appendChild(btn);
+      const nextHeroId = this._getNextAliveHeroId(this._latestSquad);
+      if (nextHeroId && nextHeroId !== this.currentHeroId && this.onSwitchHero) {
+        this.onSwitchHero(nextHeroId);
+      }
     });
 
-    this.squadRow = squadRow;
+    this.switchHeroBtn = switchBtn;
     document.body.appendChild(this.container);
-    document.body.appendChild(this.squadRow);
+    document.body.appendChild(this.switchHeroBtn);
   }
 
   _createAimJoystickDom() {
@@ -265,7 +271,6 @@ export class RightCombatHUD {
   }
 
   _createHeroChargeBarDom() {
-    // Полоска зажатия ульты лучника — под героем ближе к центру экрана
     this.heroChargeBarWrap = document.createElement('div');
     this.heroChargeBarWrap.id = 'archer-ult-charge-bar';
     Object.assign(this.heroChargeBarWrap.style, {
@@ -405,6 +410,9 @@ export class RightCombatHUD {
   }
 
   update(dt, squad, activeHeroId) {
+    if (squad) {
+      this._latestSquad = squad;
+    }
     if (activeHeroId) {
       this.currentHeroId = activeHeroId;
     }
@@ -437,36 +445,26 @@ export class RightCombatHUD {
       }
     }
 
-    if (!squad?.members) return;
+    if (this.switchHeroBtn) {
+      const cfg = HERO_CLASSES[this.currentHeroId] ?? HERO_CLASSES.warrior;
+      const hero = squad?.members?.[this.currentHeroId];
+      const isDead = hero ? (hero.isDowned || hero.hp <= 0) : false;
+      const hpVal = hero ? (isDead ? '💀' : `${Math.ceil(hero.hp)}`) : `${cfg.maxHp}`;
+      const hasOtherAlive = Boolean(this._getNextAliveHeroId(squad) && this._getNextAliveHeroId(squad) !== this.currentHeroId);
 
-    this.order.forEach((heroId) => {
-      const btn = this.heroButtons[heroId];
-      const hero = squad.members[heroId];
-      if (!btn || !hero) return;
-
-      const isActive = heroId === activeHeroId;
-      const isDead = hero.isDowned || hero.hp <= 0;
-      const hpEl = btn.querySelector('.hp-txt');
-      if (hpEl) {
-        hpEl.textContent = isDead ? '💀' : `${Math.ceil(hero.hp)}`;
-        hpEl.style.color = isDead ? '#f87171' : '#86efac';
-      }
-
-      btn.disabled = isDead;
-      btn.style.opacity = isDead ? '0.4' : '1';
-      btn.style.borderColor = isActive ? '#facc15' : 'rgba(148, 163, 184, 0.5)';
-      btn.style.transform = isActive ? 'translateX(-4px) scale(1.04)' : 'none';
-    });
+      this.switchHeroBtn.innerHTML = `<span class="hero-ico" style="font-size:15px">${cfg.icon}</span><span class="hero-hp" style="font-size:10px;font-weight:900;color:${isDead ? '#f87171' : '#86efac'}">${hpVal}</span>`;
+      this.switchHeroBtn.style.opacity = hasOtherAlive ? '1' : '0.65';
+    }
   }
 
   show() {
     this.container.style.display = 'block';
-    this.squadRow.style.display = 'flex';
+    if (this.switchHeroBtn) this.switchHeroBtn.style.display = 'flex';
   }
 
   hide() {
     this.cancelHold();
     this.container.style.display = 'none';
-    this.squadRow.style.display = 'none';
+    if (this.switchHeroBtn) this.switchHeroBtn.style.display = 'none';
   }
 }

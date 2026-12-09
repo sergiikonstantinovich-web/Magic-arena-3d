@@ -748,26 +748,27 @@ export class Player {
   }
 
   _spawnProjectile(scene, type, dir, onHit, targetMob = null) {
+    if (!scene) return;
     const isArrow = type === 'arrow';
     const geo = isArrow
-      ? new THREE.ConeGeometry(0.16, 0.85, 8)
-      : new THREE.SphereGeometry(0.32, 12, 12);
+      ? new THREE.ConeGeometry(0.18, 0.95, 8)
+      : new THREE.SphereGeometry(0.36, 14, 14);
 
     if (isArrow) {
       geo.rotateX(Math.PI / 2);
     }
 
     const mat = new THREE.MeshStandardMaterial({
-      color: isArrow ? '#fde047' : '#c084fc',
-      emissive: isArrow ? '#4ade80' : '#a855f7',
-      emissiveIntensity: 0.45
+      color: isArrow ? '#fde047' : '#e879f9',
+      emissive: isArrow ? '#4ade80' : '#c026d3',
+      emissiveIntensity: 0.75
     });
 
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(
-      this.mesh.position.x + dir.x * 0.8,
-      0.95,
-      this.mesh.position.z + dir.z * 0.8
+      this.mesh.position.x + dir.x * 0.85,
+      1.05,
+      this.mesh.position.z + dir.z * 0.85
     );
 
     const yaw = Math.atan2(dir.x, dir.z);
@@ -775,6 +776,9 @@ export class Player {
     scene.add(mesh);
 
     const speedMult = isArrow && this.rapidFireTimer > 0 ? 1.35 : 1;
+    const maxFlightDist = this.isEnemy
+      ? Math.max(12, (this.attackRadius ?? 4) * 3.2)
+      : Math.max(5.5, this.attackRadius * 2.1);
 
     this.projectiles.push({
       type,
@@ -782,9 +786,9 @@ export class Player {
       dirX: dir.x,
       dirZ: dir.z,
       speed: (isArrow ? 20 : 13.5) * speedMult,
-      maxRange: Math.max(5.5, this.attackRadius * 2.1),
+      maxRange: maxFlightDist,
       traveled: 0,
-      splashRadius: 0.45,
+      splashRadius: 0.55,
       targetMob,
       singleTarget: true,
       damage: this.attackDamage,
@@ -793,7 +797,9 @@ export class Player {
   }
 
   performAttack(scene, onHit, mobs = []) {
-    const aimRange = Math.max(7.5, this.attackRadius * 2.4);
+    const aimRange = this.isEnemy
+      ? Math.max(12, (this.attackRadius ?? 4) * 3.0)
+      : Math.max(7.5, this.attackRadius * 2.4);
     const nearestMob = this._findNearestMob(mobs, aimRange);
     const dir = nearestMob ? this._aimAtTarget(nearestMob.mesh.position) : this._getForwardVector();
 
@@ -811,9 +817,15 @@ export class Player {
       return;
     }
 
-    const singleTarget = this._findNearestMob(mobs, this.attackRadius + 0.6);
+    const meleeRange = this.isEnemy
+      ? Math.max(3.6, (this.attackRadius ?? 2.2) + 1.2)
+      : this.attackRadius + 0.6;
+    const singleTarget = this._findNearestMob(mobs, meleeRange);
     if (singleTarget && onHit) {
       this._aimAtTarget(singleTarget.mesh.position);
+      if (this.isEnemy && scene) {
+        this._spawnSlashRing(scene, singleTarget.mesh.position, 1.05, 0.16, '#fb7185');
+      }
       onHit(singleTarget.mesh.position, 0.35, this.attackDamage);
     }
   }
@@ -990,12 +1002,12 @@ export class Player {
       if (Array.isArray(mobs)) {
         for (let m = 0; m < mobs.length; m++) {
           const mob = mobs[m];
-          if (!mob || !mob.mesh) continue;
+          if (!mob || !mob.mesh || mob.isDowned || mob.hp <= 0) continue;
           const dist = Math.hypot(
             mob.mesh.position.x - p.mesh.position.x,
             mob.mesh.position.z - p.mesh.position.z
           );
-          if (dist <= p.splashRadius + 0.55) {
+          if (dist <= p.splashRadius + 0.65) {
             hitTargetPos = mob.mesh.position;
             break;
           }
@@ -1169,7 +1181,7 @@ export class Player {
 
     for (let i = 0; i < mobs.length; i++) {
       const mob = mobs[i];
-      if (!mob || !mob.mesh) continue;
+      if (!mob || !mob.mesh || mob.isDowned || mob.hp <= 0) continue;
 
       const dx = mob.mesh.position.x - this.mesh.position.x;
       const dz = mob.mesh.position.z - this.mesh.position.z;
