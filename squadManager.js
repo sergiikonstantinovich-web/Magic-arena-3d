@@ -17,6 +17,7 @@ const MAGE_CIRCLE_RADIUS = 1.65;
 const DEV_RESPAWN_SECONDS = 5.0;
 const ALLY_HP_BAR_COLOR = '#22c55e';
 const BASIC_ATTACK_DIVISOR = 5; // Делим урон базовой атаки на 5
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
 export class SquadManager {
   constructor(scene, options = {}) {
@@ -734,6 +735,19 @@ export class SquadManager {
     return current + diff * Math.min(1, t);
   }
 
+  _smoothRotateMeshToYaw(mesh, targetYaw, dt, speed = 8) {
+    const targetQuat = new THREE.Quaternion().setFromAxisAngle(UP_AXIS, targetYaw);
+    mesh.quaternion.slerp(targetQuat, Math.min(1, dt * speed));
+  }
+
+  _computeMoveYaw(ix, iz, isMoving) {
+    if (!isMoving) return null;
+    // В верхней точке джойстика (iz < 0, ix около 0) гасим микроколебания ix вокруг 0,
+    // чтобы Math.atan2(ix, iz) не прыгал между +PI и -PI
+    const cleanX = (Math.abs(ix) < 0.025 && iz < -0.15) ? 0 : ix;
+    return Math.atan2(cleanX, iz);
+  }
+
   update(dt, joystickState, mobs, onHitCallback) {
     this.rigElapsed += dt;
 
@@ -794,6 +808,7 @@ export class SquadManager {
     }
     const inputLen = Math.hypot(ix, iz);
     const isMoving = inputLen > 0.15;
+    const moveYaw = this._computeMoveYaw(ix, iz, isMoving);
 
     const activeArrowYaw = this._getArrowYaw();
     const arrowFx = Math.sin(activeArrowYaw);
@@ -899,10 +914,17 @@ export class SquadManager {
 
       if (heroId === this.activeHeroId) {
         isThisHeroMoving = activeHeroMoving;
+        const prevQuat = hero.mesh.quaternion.clone();
         activeLeader.setJoystickInput(joystickState.x, joystickState.y, joystickState.force);
         activeLeader.update(dt, this.scene, mobs);
         hero.mesh.position.set(posX, 0, posZ);
-        hero.mesh.rotation.y = this._lerpAngle(hero.mesh.rotation.y, finalArrowYaw, dt * 12);
+        hero.mesh.quaternion.copy(prevQuat);
+
+        // Плавно поворачиваем корпус по кватерниону вслед за джойстиком во время бега,
+        // а когда джойстик отпущен — плавно возвращаем к направлению строя
+        const desiredYaw = (isThisHeroMoving && moveYaw !== null) ? moveYaw : finalArrowYaw;
+        this._smoothRotateMeshToYaw(hero.mesh, desiredYaw, dt, 8);
+
         if (hero.hp <= 0 && !hero.isDowned) {
           this._handleHeroDowned(this.activeHeroId);
         }
@@ -918,7 +940,7 @@ export class SquadManager {
           if (hero.hasteTimer === 0) hero.hasteMult = 1;
         }
 
-        hero.mesh.rotation.y = this._lerpAngle(hero.mesh.rotation.y, finalArrowYaw, dt * 10);
+        this._smoothRotateMeshToYaw(hero.mesh, finalArrowYaw, dt, 10);
 
         hero.updateProjectiles(dt, this.scene, mobs);
 
