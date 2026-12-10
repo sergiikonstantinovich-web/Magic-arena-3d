@@ -421,6 +421,18 @@ resultCardEl.appendChild(resultActionsEl);
 resultOverlayEl.appendChild(resultCardEl);
 document.body.appendChild(resultOverlayEl);
 
+// Запускает анимацию атаки или скилла у рига героя с учётом его класса
+function triggerHeroRigAction(hero, actionType = 'ATK') {
+  const rig = hero?.mesh?.userData?.rig;
+  if (!rig) return;
+  const role = hero.heroId || hero.roleId || '';
+  if (typeof rig.playAction === 'function') {
+    rig.playAction({ actionType, role });
+  } else if (typeof rig.triggerAction === 'function') {
+    rig.triggerAction({ actionType, role });
+  }
+}
+
 function formatClock(seconds) {
   const s = Math.max(0, Math.ceil(seconds));
   const mins = Math.floor(s / 60);
@@ -724,8 +736,12 @@ const rightHud = new RightCombatHUD({
       aimData
     );
 
-    if (result?.used && leader.heroId === 'archer' && resolvedSlot === 'S2') {
-      attackButton.cooldown = leader.attackCooldown;
+    if (result?.used) {
+      // Запускаем анимацию конкретного скилла под класс героя
+      triggerHeroRigAction(leader, resolvedSlot);
+      if (leader.heroId === 'archer' && resolvedSlot === 'S2') {
+        attackButton.cooldown = leader.attackCooldown;
+      }
     }
 
     return result?.used ? result.cooldown : 0;
@@ -748,8 +764,12 @@ const rightHud = new RightCombatHUD({
       aimData
     );
 
-    if (result?.used && leader.heroId === 'archer' && resolvedSlot === 'S2') {
-      attackButton.cooldown = leader.attackCooldown;
+    if (result?.used) {
+      // Запускаем анимацию конкретного скилла под класс героя
+      triggerHeroRigAction(leader, resolvedSlot);
+      if (leader.heroId === 'archer' && resolvedSlot === 'S2') {
+        attackButton.cooldown = leader.attackCooldown;
+      }
     }
 
     return result?.used ? result.cooldown : 0;
@@ -763,7 +783,8 @@ function executeHeroAttack(leader, targets) {
   if (!Array.isArray(targets) || targets.length === 0) return false;
 
   leader.performAttack(scene, handleBasicAttackHit, targets);
-  leader.mesh?.userData?.rig?.triggerAction?.();
+  // Запускаем базовую атаку с учётом класса героя ('warrior' | 'archer' | 'mage')
+  triggerHeroRigAction(leader, 'ATK');
   return true;
 }
 

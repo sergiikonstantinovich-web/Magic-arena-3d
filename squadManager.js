@@ -936,8 +936,16 @@ export class SquadManager {
         }
       }
 
+      // Передаём силу выжима джойстика (0..1) для активного героя: полунажатие -> Walk, в упор -> Run
       if (!hero.isDowned && hero.mesh?.userData?.rig) {
-        hero.mesh.userData.rig.update(dt, this.rigElapsed, isThisHeroMoving);
+        const stickForce = Math.min(
+          1,
+          joystickState?.force ?? Math.hypot(joystickState?.x || 0, joystickState?.y || 0)
+        );
+        const animAmount = heroId === this.activeHeroId
+          ? (isThisHeroMoving ? Math.max(stickForce, inputLen > 0.15 ? 0.5 : 0) : 0)
+          : (isThisHeroMoving ? 1 : 0);
+        hero.mesh.userData.rig.update(dt, this.rigElapsed, animAmount);
       }
 
       if (bar) {

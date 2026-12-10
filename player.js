@@ -29,8 +29,11 @@ export class Player {
     this.shieldDomeMesh = null;
 
     this.moveInput = { x: 0, z: 0 };
-    this.joystickInput = { x: 0, z: 0, active: false };
+    // Храним силу отклонения джойстика (0..1) для переключения ходьбы и бега
+    this.joystickInput = { x: 0, z: 0, force: 0, active: false };
     this.keyInput = { x: 0, z: 0 };
+
+    this._animElapsed = 0;
 
     this.slashEffect = null;
     this.slashTimer = 0;
@@ -109,14 +112,17 @@ export class Player {
     }
   }
 
+  // Записываем направление и силу нажатия джойстика (force от 0 до 1)
   setJoystickInput(x, z, force = 0) {
     if (force > 0) {
       this.joystickInput.x = x;
       this.joystickInput.z = z;
+      this.joystickInput.force = Math.min(1, force);
       this.joystickInput.active = true;
     } else {
       this.joystickInput.x = 0;
       this.joystickInput.z = 0;
+      this.joystickInput.force = 0;
       this.joystickInput.active = false;
     }
   }
@@ -1095,6 +1101,19 @@ export class Player {
     this.fireWalls.length = 0;
   }
 
+  // Вспомогательный метод: обновляем скелетную анимацию даже при остановке персонажа
+  _syncRigAnimation(dt) {
+    const rig = this.mesh?.userData?.rig;
+    if (!rig || typeof rig.update !== 'function') return;
+
+    this._animElapsed += dt;
+    const moveStrength = this.joystickInput.active
+      ? (this.joystickInput.force ?? Math.min(1, Math.hypot(this.moveInput.x, this.moveInput.z)))
+      : (Math.hypot(this.keyInput.x, this.keyInput.z) > 0.05 ? 1 : 0);
+
+    rig.update(dt, this._animElapsed, moveStrength);
+  }
+
   update(dt, scene, mobs = []) {
     Object.keys(this.skillCooldowns).forEach((key) => {
       if (this.skillCooldowns[key] > 0) {
@@ -1154,11 +1173,15 @@ export class Player {
       );
       this.mesh.position.x = next.x;
       this.mesh.position.z = next.z;
+      this._syncRigAnimation(dt);
       return;
     }
 
     const { x, z } = this.moveInput;
-    if (x === 0 && z === 0) return;
+    if (x === 0 && z === 0) {
+      this._syncRigAnimation(dt);
+      return;
+    }
 
     const clamped = this._clampToArena(
       this.mesh.position.x + x * this.speed * dt,
@@ -1171,6 +1194,8 @@ export class Player {
     const currentQuat = this.mesh.quaternion;
     const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), targetAngle);
     currentQuat.slerp(targetQuat, Math.min(1, dt * 14));
+
+    this._syncRigAnimation(dt);
   }
 
   _findNearestMob(mobs, maxDist = 14) {
