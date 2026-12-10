@@ -3,6 +3,8 @@ import { ARENA_SIZE } from './scene.js';
 import { HERO_CLASSES } from './heroes.js';
 import { buildHeroVisual } from './heroMeshes.js';
 
+const HERO_SCALE = 1.2; // Увеличиваем размер героев в 1.2 раза без изменения камеры
+
 export class Player {
   constructor(scene, config = HERO_CLASSES.warrior) {
     this.heroId = config.id;
@@ -10,7 +12,7 @@ export class Player {
 
     this.baseSpeed = config.speed;
     this.speed = config.speed;
-    this.radius = 0.6;
+    this.radius = 0.6 * HERO_SCALE;
     this.maxHp = config.maxHp;
     this.hp = this.maxHp;
 
@@ -57,6 +59,7 @@ export class Player {
     };
 
     this.mesh = new THREE.Group();
+    this.mesh.scale.setScalar(HERO_SCALE);
     buildHeroVisual(this.mesh, config);
 
     this.mesh.position.set(0, 0, 5);
@@ -80,7 +83,7 @@ export class Player {
     this.damageReduction = Math.max(this.damageReduction, reduction);
 
     if (!this.shieldDomeMesh && scene) {
-      const geo = new THREE.SphereGeometry(1.45, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55);
+      const geo = new THREE.SphereGeometry(1.45 * HERO_SCALE, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55);
       const mat = new THREE.MeshBasicMaterial({
         color: '#67e8f9',
         transparent: true,
