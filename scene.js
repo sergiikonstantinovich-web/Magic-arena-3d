@@ -804,7 +804,7 @@ export function createScene() {
   const hemiLight = new THREE.HemisphereLight('#f8fafc', '#45633f', 1.45);
   scene.add(hemiLight);
 
-  const dirLight = new THREE.DirectionalLight('#fffbeb', 1.35);
+  const dirLight = new THREE.DirectionalLight('#fffbeb', 1.55);
   dirLight.position.set(18, 28, 16);
   dirLight.castShadow = true;
   dirLight.shadow.mapSize.set(1024, 1024);

@@ -36,6 +36,7 @@ export class Player {
     this.keyInput = { x: 0, z: 0 };
 
     this._animElapsed = 0;
+    this._vfxElapsed = 0;
 
     this.slashEffect = null;
     this.slashTimer = 0;
@@ -43,6 +44,7 @@ export class Player {
     this.waveEffects = [];
     this.volleyRainEffects = [];
     this.fireWalls = [];
+    this.burstEffects = [];
 
     this.aimPreviewGroup = null;
     this.aimingSlot = null;
@@ -66,6 +68,25 @@ export class Player {
     scene.add(this.mesh);
 
     this.initControls();
+  }
+
+  _disposeObject3D(obj, scene = null) {
+    if (!obj) return;
+    if (scene && obj.parent === scene) {
+      scene.remove(obj);
+    } else if (obj.parent) {
+      obj.parent.remove(obj);
+    }
+    obj.traverse((child) => {
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) {
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose());
+        } else {
+          child.material.dispose();
+        }
+      }
+    });
   }
 
   applyHaste(duration = 3.0, mult = 1.5) {
@@ -106,9 +127,7 @@ export class Player {
       if (this.shieldTimer === 0) {
         this.damageReduction = 0;
         if (this.shieldDomeMesh) {
-          if (scene) scene.remove(this.shieldDomeMesh);
-          this.shieldDomeMesh.geometry.dispose();
-          this.shieldDomeMesh.material.dispose();
+          this._disposeObject3D(this.shieldDomeMesh, scene);
           this.shieldDomeMesh = null;
         }
       }
@@ -208,11 +227,7 @@ export class Player {
   clearAimPreview(scene) {
     this.aimingSlot = null;
     if (this.aimPreviewGroup) {
-      if (scene) scene.remove(this.aimPreviewGroup);
-      this.aimPreviewGroup.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) obj.material.dispose();
-      });
+      this._disposeObject3D(this.aimPreviewGroup, scene);
       this.aimPreviewGroup = null;
     }
   }
@@ -247,8 +262,7 @@ export class Player {
 
     while (this.aimPreviewGroup.children.length > 0) {
       const child = this.aimPreviewGroup.children.pop();
-      if (child.geometry) child.geometry.dispose();
-      if (child.material) child.material.dispose();
+      this._disposeObject3D(child);
     }
 
     if (this.heroId === 'warrior' && slot === 'S3') {
@@ -363,25 +377,93 @@ export class Player {
     }
   }
 
+  // Вспышка и разлёт огненных искр при попадании/взрыве
+  _spawnFireBurst(scene, pos, radius = 1.6, count = 8, color = '#fb923c') {
+    if (!scene) return;
+    const sparks = [];
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const speed = 3.2 + Math.random() * 4.2;
+      const sparkGeo = new THREE.SphereGeometry(0.14 + Math.random() * 0.08, 6, 6);
+      const sparkMat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? '#fde047' : color,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const spark = new THREE.Mesh(sparkGeo, sparkMat);
+      spark.position.set(pos.x, 0.45, pos.z);
+      scene.add(spark);
+      sparks.push({
+        mesh: spark,
+        vx: Math.cos(ang) * speed,
+        vz: Math.sin(ang) * speed,
+        vy: 2.2 + Math.random() * 2.8
+      });
+    }
+
+    this.burstEffects.push({
+      sparks,
+      life: 0.34,
+      maxLife: 0.34,
+      maxScale: Math.max(1.2, radius * 0.7)
+    });
+  }
+
+  // Фаербол с горячим ядром, пламенной оболочкой и шлейфом
   _spawnFireball(scene, dirX, dirZ, onHit, mobs) {
     if (!scene) return;
-    const geo = new THREE.SphereGeometry(0.42, 14, 14);
-    const mat = new THREE.MeshStandardMaterial({
-      color: '#fb923c',
-      emissive: '#ea580c',
-      emissiveIntensity: 0.8
+    const startX = this.mesh.position.x + dirX * 0.9;
+    const startZ = this.mesh.position.z + dirZ * 0.9;
+
+    const group = new THREE.Group();
+    group.position.set(startX, 0.95, startZ);
+
+    const coreGeo = new THREE.SphereGeometry(0.28, 12, 12);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: '#fef08a'
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(
-      this.mesh.position.x + dirX * 0.9,
-      0.95,
-      this.mesh.position.z + dirZ * 0.9
-    );
-    scene.add(mesh);
+    const core = new THREE.Mesh(coreGeo, coreMat);
+    group.add(core);
+
+    const shellGeo = new THREE.IcosahedronGeometry(0.46, 1);
+    const shellMat = new THREE.MeshBasicMaterial({
+      color: '#f97316',
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    const shell = new THREE.Mesh(shellGeo, shellMat);
+    group.add(shell);
+
+    scene.add(group);
+
+    // Шлейф позади фаербола
+    const trail = [];
+    for (let t = 0; t < 5; t++) {
+      const ratio = 1 - t / 5;
+      const tGeo = new THREE.SphereGeometry(0.32 * ratio + 0.08, 8, 8);
+      const tMat = new THREE.MeshBasicMaterial({
+        color: t < 2 ? '#fb923c' : '#ef4444',
+        transparent: true,
+        opacity: 0.55 * ratio,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const tMesh = new THREE.Mesh(tGeo, tMat);
+      tMesh.position.set(startX - dirX * (t + 1) * 0.25, 0.95, startZ - dirZ * (t + 1) * 0.25);
+      scene.add(tMesh);
+      trail.push({ mesh: tMesh, baseScale: 0.65 + ratio * 0.45, baseOpacity: 0.55 * ratio });
+    }
 
     this.projectiles.push({
       type: 'fireball',
-      mesh,
+      mesh: group,
+      shell,
+      trail,
+      phase: Math.random() * Math.PI * 2,
       dirX,
       dirZ,
       speed: 16,
@@ -396,29 +478,73 @@ export class Player {
     });
   }
 
+  // Стена пламени с колышущимися языками огня и светящейся полосой на полу
   _spawnFireWall(scene, centerX, centerZ, yaw, onHit, mobs) {
     if (!scene) return;
-    const geo = new THREE.BoxGeometry(5.8, 0.9, 1.35);
-    const mat = new THREE.MeshStandardMaterial({
-      color: '#f97316',
-      emissive: '#dc2626',
-      emissiveIntensity: 0.75,
+    const group = new THREE.Group();
+    group.position.set(centerX, 0.04, centerZ);
+    group.rotation.y = yaw;
+
+    const baseGeo = new THREE.PlaneGeometry(5.8, 1.35);
+    baseGeo.rotateX(-Math.PI / 2);
+    const baseMat = new THREE.MeshBasicMaterial({
+      color: '#ea580c',
       transparent: true,
-      opacity: 0.72
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(centerX, 0.45, centerZ);
-    mesh.rotation.y = yaw;
-    scene.add(mesh);
+    const baseGlow = new THREE.Mesh(baseGeo, baseMat);
+    baseGlow.position.y = 0.02;
+    group.add(baseGlow);
+
+    const flames = [];
+    const flameCount = 11;
+    const span = 5.2;
+
+    for (let i = 0; i < flameCount; i++) {
+      const t = flameCount > 1 ? i / (flameCount - 1) : 0.5;
+      const fx = (t - 0.5) * span;
+      const height = 0.95 + (i % 3) * 0.28;
+      const radius = 0.34 + ((i + 1) % 2) * 0.1;
+
+      const fGeo = new THREE.ConeGeometry(radius, height, 7);
+      fGeo.translate(0, height * 0.5, 0);
+      const fMat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? '#f97316' : '#facc15',
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+
+      const flame = new THREE.Mesh(fGeo, fMat);
+      flame.position.set(fx, 0.05, ((i % 3) - 1) * 0.22);
+      group.add(flame);
+
+      flames.push({
+        mesh: flame,
+        baseX: flame.position.x,
+        baseZ: flame.position.z,
+        phase: i * 0.75,
+        baseOpacity: 0.78
+      });
+    }
+
+    scene.add(group);
 
     this.fireWalls.push({
-      mesh,
+      mesh: group,
+      baseGlow,
+      flames,
       x: centerX,
       z: centerZ,
       yaw,
       halfWidth: 2.9,
       halfDepth: 0.95,
       duration: 2.0,
+      maxDuration: 2.0,
       tickTimer: 0,
       damage: Math.round(this.attackDamage * 0.72),
       hitIds: new Set(),
@@ -427,6 +553,7 @@ export class Player {
     });
   }
 
+  // Огненный дождь: залп падающих огненных метеоров с искривлением траектории и взрывами при касании земли
   _spawnFireStormUlt(scene, centerX, centerZ, onHit, mobs) {
     if (!scene) return;
     const radius = 5.2;
@@ -437,20 +564,38 @@ export class Player {
       const fx = centerX + Math.cos(ang) * dist;
       const fz = centerZ + Math.sin(ang) * dist;
 
-      const geo = new THREE.SphereGeometry(0.38, 10, 10);
-      const mat = new THREE.MeshStandardMaterial({
-        color: '#facc15',
-        emissive: '#ef4444',
-        emissiveIntensity: 0.9
+      const meteorGroup = new THREE.Group();
+      const headGeo = new THREE.SphereGeometry(0.32, 10, 10);
+      const headMat = new THREE.MeshBasicMaterial({
+        color: '#fef08a'
       });
-      const orb = new THREE.Mesh(geo, mat);
-      orb.position.set(fx, 6.5 + (i % 5) * 0.8, fz);
-      scene.add(orb);
+      const head = new THREE.Mesh(headGeo, headMat);
+      meteorGroup.add(head);
+
+      const tailGeo = new THREE.ConeGeometry(0.36, 1.35, 8);
+      tailGeo.rotateX(Math.PI);
+      tailGeo.translate(0, 0.65, 0);
+      const tailMat = new THREE.MeshBasicMaterial({
+        color: '#ef4444',
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      const tail = new THREE.Mesh(tailGeo, tailMat);
+      meteorGroup.add(tail);
+
+      meteorGroup.position.set(fx, 6.8 + (i % 6) * 0.95, fz);
+      scene.add(meteorGroup);
 
       this.volleyRainEffects.push({
-        mesh: orb,
-        speed: 19,
-        targetY: 0.35
+        mesh: meteorGroup,
+        vx: (Math.random() - 0.5) * 1.4,
+        vz: (Math.random() - 0.5) * 1.4,
+        speed: 17 + (i % 4) * 2.2,
+        targetY: 0.25,
+        kind: 'meteor',
+        color: '#ef4444'
       });
     }
 
@@ -486,8 +631,11 @@ export class Player {
 
       this.volleyRainEffects.push({
         mesh: arrow,
+        vx: 0,
+        vz: 0,
         speed: 18,
-        targetY: 0.3
+        targetY: 0.3,
+        kind: 'arrow'
       });
     }
 
@@ -534,9 +682,8 @@ export class Player {
   _spawnSlashRing(scene, pos, radius, duration = 0.18, color = this.attackColor) {
     if (!scene) return;
     if (this.slashEffect) {
-      scene.remove(this.slashEffect);
-      this.slashEffect.geometry.dispose();
-      this.slashEffect.material.dispose();
+      this._disposeObject3D(this.slashEffect, scene);
+      this.slashEffect = null;
     }
     const geo = new THREE.RingGeometry(0.45, radius, 28);
     geo.rotateX(-Math.PI / 2);
@@ -875,6 +1022,32 @@ export class Player {
       const fw = this.fireWalls[i];
       fw.duration -= dt;
 
+      const lifeRatio = Math.max(0, fw.duration / fw.maxDuration);
+      const fadeIn = Math.min(1, (fw.maxDuration - fw.duration) / 0.15);
+      const visibilityScale = fadeIn * Math.min(1, lifeRatio * 3.5);
+
+      if (fw.baseGlow?.material) {
+        fw.baseGlow.material.opacity = 0.45 * visibilityScale;
+      }
+
+      if (Array.isArray(fw.flames)) {
+        for (let f = 0; f < fw.flames.length; f++) {
+          const fl = fw.flames[f];
+          const wave = Math.sin(this._vfxElapsed * 14 + fl.phase);
+          const sway = Math.cos(this._vfxElapsed * 10 + fl.phase) * 0.08;
+          fl.mesh.scale.set(
+            (1 + wave * 0.12) * Math.max(0.1, visibilityScale),
+            (1 + wave * 0.28) * Math.max(0.1, visibilityScale),
+            (1 - wave * 0.1) * Math.max(0.1, visibilityScale)
+          );
+          fl.mesh.position.x = fl.baseX + sway;
+          fl.mesh.position.z = fl.baseZ + sway * 0.5;
+          if (fl.mesh.material) {
+            fl.mesh.material.opacity = fl.baseOpacity * visibilityScale;
+          }
+        }
+      }
+
       if (Array.isArray(fw.mobs)) {
         const cosY = Math.cos(-fw.yaw);
         const sinY = Math.sin(-fw.yaw);
@@ -906,9 +1079,7 @@ export class Player {
       }
 
       if (fw.duration <= 0) {
-        if (scene) scene.remove(fw.mesh);
-        fw.mesh.geometry.dispose();
-        fw.mesh.material.dispose();
+        this._disposeObject3D(fw.mesh, scene);
         this.fireWalls.splice(i, 1);
       }
     }
@@ -917,12 +1088,50 @@ export class Player {
   _updateVolleyRain(dt, scene) {
     for (let i = this.volleyRainEffects.length - 1; i >= 0; i--) {
       const v = this.volleyRainEffects[i];
+      v.mesh.position.x += (v.vx || 0) * dt;
+      v.mesh.position.z += (v.vz || 0) * dt;
       v.mesh.position.y -= v.speed * dt;
+
       if (v.mesh.position.y <= v.targetY) {
-        if (scene) scene.remove(v.mesh);
-        v.mesh.geometry.dispose();
-        v.mesh.material.dispose();
+        if (v.kind === 'meteor' && scene) {
+          this._spawnFireBurst(
+            scene,
+            { x: v.mesh.position.x, z: v.mesh.position.z },
+            1.15,
+            5,
+            v.color || '#ef4444'
+          );
+        }
+        this._disposeObject3D(v.mesh, scene);
         this.volleyRainEffects.splice(i, 1);
+      }
+    }
+  }
+
+  _updateBurstEffects(dt, scene) {
+    for (let i = this.burstEffects.length - 1; i >= 0; i--) {
+      const b = this.burstEffects[i];
+      b.life -= dt;
+      const progress = 1 - Math.max(0, b.life / b.maxLife);
+      const fade = 1 - progress;
+
+      for (let s = 0; s < b.sparks.length; s++) {
+        const sp = b.sparks[s];
+        sp.mesh.position.x += sp.vx * dt;
+        sp.mesh.position.z += sp.vz * dt;
+        sp.mesh.position.y = Math.max(0.05, sp.mesh.position.y + sp.vy * dt);
+        sp.vy -= 12 * dt;
+        sp.mesh.scale.setScalar(Math.max(0.15, fade));
+        if (sp.mesh.material) {
+          sp.mesh.material.opacity = fade;
+        }
+      }
+
+      if (b.life <= 0) {
+        for (let s = 0; s < b.sparks.length; s++) {
+          this._disposeObject3D(b.sparks[s].mesh, scene);
+        }
+        this.burstEffects.splice(i, 1);
       }
     }
   }
@@ -960,12 +1169,21 @@ export class Player {
         Math.abs(w.mesh.position.z) > ARENA_SIZE.depth / 2;
 
       if (w.traveled >= w.maxDist || outOfBounds) {
-        if (scene) scene.remove(w.mesh);
-        w.mesh.geometry.dispose();
-        w.mesh.material.dispose();
+        this._disposeObject3D(w.mesh, scene);
         this.waveEffects.splice(i, 1);
       }
     }
+  }
+
+  _removeProjectileAt(index, scene) {
+    const p = this.projectiles[index];
+    this._disposeObject3D(p.mesh, scene);
+    if (Array.isArray(p.trail)) {
+      for (let t = 0; t < p.trail.length; t++) {
+        this._disposeObject3D(p.trail[t].mesh, scene);
+      }
+    }
+    this.projectiles.splice(index, 1);
   }
 
   updateProjectiles(dt, scene, mobs) {
@@ -975,6 +1193,28 @@ export class Player {
       p.mesh.position.x += p.dirX * step;
       p.mesh.position.z += p.dirZ * step;
       p.traveled += step;
+
+      if (p.type === 'fireball') {
+        p.phase += dt * 16;
+        const pulse = 1 + Math.sin(p.phase) * 0.16;
+        if (p.shell) {
+          p.shell.rotation.y += dt * 7;
+          p.shell.rotation.x += dt * 5;
+          p.shell.scale.setScalar(pulse);
+        }
+        if (Array.isArray(p.trail)) {
+          for (let t = 0; t < p.trail.length; t++) {
+            const tr = p.trail[t];
+            const distBack = (t + 1) * 0.26 + Math.sin(p.phase + t) * 0.04;
+            tr.mesh.position.set(
+              p.mesh.position.x - p.dirX * distBack,
+              p.mesh.position.y + Math.cos(p.phase + t) * 0.05,
+              p.mesh.position.z - p.dirZ * distBack
+            );
+            tr.mesh.scale.setScalar(tr.baseScale * (0.9 + Math.sin(p.phase - t) * 0.12));
+          }
+        }
+      }
 
       if (p.type === 'pierce') {
         if (Array.isArray(mobs)) {
@@ -999,10 +1239,7 @@ export class Player {
           Math.abs(p.mesh.position.z) > ARENA_SIZE.depth / 2;
 
         if (p.traveled >= p.maxRange || outOfBounds) {
-          if (scene) scene.remove(p.mesh);
-          p.mesh.geometry.dispose();
-          p.mesh.material.dispose();
-          this.projectiles.splice(i, 1);
+          this._removeProjectileAt(i, scene);
         }
         continue;
       }
@@ -1047,14 +1284,10 @@ export class Player {
           }
           if (p.type === 'fireball' && scene) {
             this._spawnSlashRing(scene, p.mesh.position, p.splashRadius, 0.22, '#fb923c');
+            this._spawnFireBurst(scene, p.mesh.position, p.splashRadius, 9, '#fb923c');
           }
         }
-        if (scene) {
-          scene.remove(p.mesh);
-        }
-        p.mesh.geometry.dispose();
-        p.mesh.material.dispose();
-        this.projectiles.splice(i, 1);
+        this._removeProjectileAt(i, scene);
       }
     }
   }
@@ -1063,45 +1296,38 @@ export class Player {
     this.clearAimPreview(scene);
 
     if (this.shieldDomeMesh) {
-      if (scene) scene.remove(this.shieldDomeMesh);
-      this.shieldDomeMesh.geometry.dispose();
-      this.shieldDomeMesh.material.dispose();
+      this._disposeObject3D(this.shieldDomeMesh, scene);
       this.shieldDomeMesh = null;
     }
     this.shieldTimer = 0;
     this.damageReduction = 0;
 
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
-      const p = this.projectiles[i];
-      if (scene) scene.remove(p.mesh);
-      p.mesh.geometry.dispose();
-      p.mesh.material.dispose();
+      this._removeProjectileAt(i, scene);
     }
-    this.projectiles.length = 0;
 
     for (let i = this.waveEffects.length - 1; i >= 0; i--) {
-      const w = this.waveEffects[i];
-      if (scene) scene.remove(w.mesh);
-      w.mesh.geometry.dispose();
-      w.mesh.material.dispose();
+      this._disposeObject3D(this.waveEffects[i].mesh, scene);
     }
     this.waveEffects.length = 0;
 
     for (let i = this.volleyRainEffects.length - 1; i >= 0; i--) {
-      const v = this.volleyRainEffects[i];
-      if (scene) scene.remove(v.mesh);
-      v.mesh.geometry.dispose();
-      v.mesh.material.dispose();
+      this._disposeObject3D(this.volleyRainEffects[i].mesh, scene);
     }
     this.volleyRainEffects.length = 0;
 
     for (let i = this.fireWalls.length - 1; i >= 0; i--) {
-      const fw = this.fireWalls[i];
-      if (scene) scene.remove(fw.mesh);
-      fw.mesh.geometry.dispose();
-      fw.mesh.material.dispose();
+      this._disposeObject3D(this.fireWalls[i].mesh, scene);
     }
     this.fireWalls.length = 0;
+
+    for (let i = this.burstEffects.length - 1; i >= 0; i--) {
+      const b = this.burstEffects[i];
+      for (let s = 0; s < b.sparks.length; s++) {
+        this._disposeObject3D(b.sparks[s].mesh, scene);
+      }
+    }
+    this.burstEffects.length = 0;
   }
 
   // Вспомогательный метод: обновляем скелетную анимацию даже при остановке персонажа
@@ -1118,6 +1344,8 @@ export class Player {
   }
 
   update(dt, scene, mobs = []) {
+    this._vfxElapsed += dt;
+
     Object.keys(this.skillCooldowns).forEach((key) => {
       if (this.skillCooldowns[key] > 0) {
         this.skillCooldowns[key] = Math.max(0, this.skillCooldowns[key] - dt);
@@ -1146,6 +1374,7 @@ export class Player {
     this._updateWaves(dt, scene);
     this._updateVolleyRain(dt, scene);
     this._updateFireWalls(dt, scene);
+    this._updateBurstEffects(dt, scene);
 
     if (this.slashEffect && this.slashTimer > 0) {
       this.slashTimer -= dt;
@@ -1153,9 +1382,7 @@ export class Player {
       this.slashEffect.material.opacity = t * 0.75;
       this.slashEffect.scale.setScalar(1 + (1 - t) * 0.2);
       if (this.slashTimer <= 0 && scene) {
-        scene.remove(this.slashEffect);
-        this.slashEffect.geometry.dispose();
-        this.slashEffect.material.dispose();
+        this._disposeObject3D(this.slashEffect, scene);
         this.slashEffect = null;
       }
     }
